@@ -16,7 +16,7 @@ use crate::config::{ConfigStore, Secret, SessionKind};
 use crate::docker::classify::classify as classify_docker;
 use crate::docker::{
     command, parse, ComposeProjectInfo, ContainerState, DockerContainerInfo, DockerFailure,
-    DockerHostKey, DockerImageInfo, DockerNetworkInfo, HostStatus, RegistryRepo,
+    DockerHostKey, DockerImageInfo, DockerNetworkInfo, HostStatus, NetworkIpam, RegistryRepo,
 };
 
 #[path = "registry.rs"]
@@ -137,6 +137,11 @@ struct HostRuntime {
     networks_last_ok: Option<Instant>,
     networks_busy: bool,
     networks_generation: u64,
+    /// 网络名 → IPAM（子网 / 网关 / IPv6）；None = 本轮还没取到。
+    network_details: Option<HashMap<String, NetworkIpam>>,
+    network_details_busy: bool,
+    /// 与 `networks_generation` 对齐；不等说明 ls 已换代，结果作废。
+    network_details_generation: u64,
 
     // ---- 由容器快照派生的数据（ps 成功且快照有变化时重算，与二级页无关）----
     /// 容器快照代次：首次 ps 成功、以及之后每次行内容变化时 +1。
@@ -1093,8 +1098,314 @@ pub(crate) fn act(
         done: action_done(action),
         timeout,
         mode: elev.mode,
+        conflict: None,
     };
-    run_mutation(window, runtime, handles, key, container_id, mutation);
+    run_mutation(
+        window,
+        runtime,
+        handles,
+        key,
+        container_id,
+        Pending::Container,
+        mutation,
+    );
+}
+
+/// 当前主机的提权参数与密码（容器与网络写操作共用）。
+fn elevation_and_password(
+    window: &AppWindow,
+    key: &str,
+) -> (command::Elevation, Option<Secret>) {
+    HUB.with(|hub| {
+        let hub = hub.borrow();
+        hub.hosts.get(key).map_or_else(
+            || (command::Elevation::direct(), None),
+            |rt| {
+                let elev = elevation_for(rt, window.get_docker_use_sudo(), false);
+                let password = password_for(rt, &elev);
+                (elev, password)
+            },
+        )
+    })
+}
+
+/// 删除网络。内置网络（bridge / host / none）直接拒绝，不下发命令。
+pub(crate) fn remove_network(
+    window: &AppWindow,
+    runtime: &Arc<Runtime>,
+    handles: &Rc<RefCell<HashMap<String, SessionHandle>>>,
+    key: &str,
+    name: &str,
+) {
+    let name = name.trim();
+    if name.is_empty() || window.get_docker_network_pending().as_str() == name {
+        return;
+    }
+    if DockerNetworkInfo::is_builtin_name(name) {
+        show_action(
+            window,
+            t("内置网络不可删除", "Built-in networks cannot be removed"),
+            true,
+        );
+        return;
+    }
+    let (elev, password) = elevation_and_password(window, key);
+    let Ok(cmd) = command::network_rm(name, &elev) else {
+        show_action(window, t("网络名称非法", "Invalid network name"), true);
+        return;
+    };
+    let mutation = Mutation {
+        cmd,
+        password,
+        done: t("网络已删除", "Network removed"),
+        timeout: Duration::from_secs(30),
+        mode: elev.mode,
+        conflict: Some(t(
+            "网络仍被容器占用，请先断开容器",
+            "The network still has attached containers — disconnect them first",
+        )),
+    };
+    run_mutation(window, runtime, handles, key, name, Pending::Network, mutation);
+}
+
+/// 新增网络。失败时保持弹窗打开并把原因写回 `docker-network-create-error`。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn create_network(
+    window: &AppWindow,
+    runtime: &Arc<Runtime>,
+    handles: &Rc<RefCell<HashMap<String, SessionHandle>>>,
+    key: &str,
+    name: &str,
+    driver: &str,
+    parent: &str,
+    mode: &str,
+    subnet: &str,
+    gateway: &str,
+    range_start: &str,
+    range_end: &str,
+    ipv6: bool,
+) {
+    if window.get_docker_network_creating() {
+        return;
+    }
+    let name = name.trim();
+    let fail = |message: &str| {
+        window.set_docker_network_create_error(message.into());
+    };
+    if name.is_empty() {
+        fail(t("请输入网络名称", "Please enter a network name"));
+        return;
+    }
+    if DockerNetworkInfo::is_builtin_name(name) {
+        fail(t(
+            "内置网络名称不可用",
+            "This name is reserved by a built-in network",
+        ));
+        return;
+    }
+    if command::checked_network_name(name).is_err() {
+        fail(t(
+            "网络名称非法：2–128 位，以字母或数字开头，仅含字母、数字、下划线、点和连字符",
+            "Invalid network name — 2–128 chars, start with a letter or digit; only letters, digits, \"_\", \".\" and \"-\"",
+        ));
+        return;
+    }
+    if !command::NETWORK_DRIVERS.contains(&driver) {
+        fail(t("网络驱动非法", "Invalid network driver"));
+        return;
+    }
+    if matches!(driver, "macvlan" | "ipvlan") && command::checked_iface(parent).is_err() {
+        fail(t("请填写父接口", "Please enter a parent interface"));
+        return;
+    }
+    // 起止必须成对；范围要能合成一个完整网段，且落在子网内。
+    let has_start = !range_start.trim().is_empty();
+    let has_end = !range_end.trim().is_empty();
+    if has_start != has_end {
+        fail(t(
+            "请同时填写起始与结束 IP",
+            "Please enter both the start and end IP",
+        ));
+        return;
+    }
+    if !gateway.trim().is_empty() && subnet.trim().is_empty() {
+        fail(t(
+            "填写网关前请先填写子网",
+            "A gateway requires a subnet",
+        ));
+        return;
+    }
+    if has_start {
+        if subnet.trim().is_empty() {
+            fail(t(
+                "IP 范围需要同时填写子网",
+                "An IP range requires a subnet",
+            ));
+            return;
+        }
+        if command::ipv4_range_to_cidr(range_start, range_end).is_err() {
+            fail(t(
+                "起始与结束 IP 必须构成一个完整网段（如 .0–.255 对应 /24）",
+                "The start and end IP must form one complete subnet block (e.g. .0–.255 = /24)",
+            ));
+            return;
+        }
+        if !command::subnet_contains(subnet, range_start)
+            || !command::subnet_contains(subnet, range_end)
+        {
+            fail(t(
+                "IP 范围必须位于子网内",
+                "The IP range must be inside the subnet",
+            ));
+            return;
+        }
+    }
+    // IPv6 网关交给 docker 判定。
+    if !gateway.trim().is_empty()
+        && !subnet.trim().is_empty()
+        && !gateway.contains(':')
+        && !command::subnet_contains(subnet, gateway)
+    {
+        fail(t(
+            "网关必须位于子网内",
+            "The gateway must be inside the subnet",
+        ));
+        return;
+    }
+    let (elev, password) = elevation_and_password(window, key);
+    let Ok(cmd) = command::network_create(
+        name,
+        driver,
+        parent,
+        mode,
+        subnet,
+        gateway,
+        range_start,
+        range_end,
+        ipv6,
+        &elev,
+    ) else {
+        fail(t("参数不合法，请检查子网、网关与 IP 范围", "Invalid arguments — check the subnet, gateway and IP range"));
+        return;
+    };
+    let Some(tab_id) = HUB.with(|hub| hub.borrow().hosts.get(key).map(|h| h.tab_id.clone())) else {
+        fail(t(
+            "当前主机没有可用的 SSH 会话",
+            "No live SSH session for this host",
+        ));
+        return;
+    };
+    let rx = {
+        let hs = handles.borrow();
+        hs.get(&tab_id).map(|h| match password {
+            Some(password) => h.exec_privileged(cmd, password, Duration::from_secs(30), 64 * 1024),
+            None => h.exec(cmd, Duration::from_secs(30), 64 * 1024),
+        })
+    };
+    let Some(rx) = rx else {
+        fail(t(
+            "会话已关闭，操作未下发",
+            "The session closed; the action was not sent",
+        ));
+        return;
+    };
+    window.set_docker_network_create_error("".into());
+    window.set_docker_network_creating(true);
+    let weak = window.as_weak();
+    let created = name.to_string();
+    let mode = elev.mode;
+    runtime.spawn(async move {
+        let result = rx.await;
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(window) = weak.upgrade() else { return };
+            window.set_docker_network_creating(false);
+            let Ok(res) = result else {
+                window.set_docker_network_create_error(
+                    t("会话已关闭，操作结果未知", "The session closed before the action finished")
+                        .into(),
+                );
+                return;
+            };
+            let ok = !res.timed_out && res.error.is_none() && res.exit_code.unwrap_or(1) == 0;
+            if ok {
+                window.set_docker_network_dialog_open(false);
+                window.set_docker_network_create_error("".into());
+                show_action(&window, format!("{} {}", t("网络已创建", "Network created"), created), false);
+                window.invoke_refresh_docker_now();
+                return;
+            }
+            let failure = classify_docker(&res.stderr, res.exit_code, res.timed_out);
+            let why = if failure == DockerFailure::Conflict {
+                t("网络名称已存在", "A network with this name already exists").to_string()
+            } else {
+                error_text(Some(failure), mode).to_string()
+            };
+            window.set_docker_network_create_error(why.into());
+        });
+    });
+}
+
+/// 打开新增网络弹窗，并顺带拉一次远端网卡列表（父接口下拉的候选）。
+pub(crate) fn open_network_dialog(
+    window: &AppWindow,
+    runtime: &Arc<Runtime>,
+    handles: &Rc<RefCell<HashMap<String, SessionHandle>>>,
+    key: &str,
+) {
+    window.set_docker_network_create_error("".into());
+    window.set_docker_network_dialog_open(true);
+    refresh_network_parents(window, runtime, handles, key);
+}
+
+pub(crate) fn dismiss_network_dialog(window: &AppWindow) {
+    if window.get_docker_network_creating() {
+        return;
+    }
+    window.set_docker_network_dialog_open(false);
+    window.set_docker_network_create_error("".into());
+}
+
+/// 远端网卡枚举失败（非 Linux / 权限）时写空列表，弹窗退化为手输。
+fn refresh_network_parents(
+    window: &AppWindow,
+    runtime: &Arc<Runtime>,
+    handles: &Rc<RefCell<HashMap<String, SessionHandle>>>,
+    key: &str,
+) {
+    let (elev, password) = elevation_and_password(window, key);
+    let Some(tab_id) = HUB.with(|hub| hub.borrow().hosts.get(key).map(|h| h.tab_id.clone())) else {
+        return;
+    };
+    let cmd = command::host_netifs(&elev);
+    let rx = {
+        let hs = handles.borrow();
+        hs.get(&tab_id).map(|h| match password {
+            Some(password) => h.exec_privileged(cmd, password, PS_TIMEOUT, 16 * 1024),
+            None => h.exec(cmd, PS_TIMEOUT, 16 * 1024),
+        })
+    };
+    let Some(rx) = rx else { return };
+    let weak = window.as_weak();
+    runtime.spawn(async move {
+        let netifs = rx.await.ok().map(|res| {
+            if res.timed_out || res.error.is_some() || res.exit_code.unwrap_or(1) != 0 {
+                Vec::new()
+            } else {
+                parse::parse_netifs(&res.stdout)
+            }
+        });
+        let Some(netifs) = netifs else { return };
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(window) = weak.upgrade() else { return };
+            let model = VecModel::from(
+                netifs
+                    .into_iter()
+                    .map(slint::SharedString::from)
+                    .collect::<Vec<_>>(),
+            );
+            window.set_docker_network_parents(ModelRc::from(Rc::new(model)));
+        });
+    });
 }
 
 /// 拉取日志尾部；结果写入独立日志窗的共享模型。失败也写进窗口，不留「加载中」。
@@ -1298,6 +1609,13 @@ fn action_done(action: i32) -> &'static str {
 }
 
 /// 一次容器操作：命令、成功文案与超时打包，避免函数参数过多。
+/// 写操作的对象类型：决定 pending 属性写在哪，以及「完成文案」拼的是容器 ID 还是网络名。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pending {
+    Container,
+    Network,
+}
+
 struct Mutation {
     cmd: String,
     /// 提权密码；None = 不需要密码。
@@ -1306,6 +1624,8 @@ struct Mutation {
     timeout: Duration,
     /// 本次命令实际用的提权方式，失败文案按它分支。
     mode: command::Mode,
+    /// 分类结果为 `Conflict` 时的专属文案（网络：仍有容器占用 / 重名）。
+    conflict: Option<&'static str>,
 }
 
 fn run_mutation(
@@ -1313,7 +1633,8 @@ fn run_mutation(
     runtime: &Arc<Runtime>,
     handles: &Rc<RefCell<HashMap<String, SessionHandle>>>,
     key: &str,
-    container_id: &str,
+    subject: &str,
+    pending: Pending,
     mutation: Mutation,
 ) {
     let Mutation {
@@ -1322,6 +1643,7 @@ fn run_mutation(
         done,
         timeout,
         mode,
+        conflict,
     } = mutation;
     let Some(tab_id) = HUB.with(|hub| hub.borrow().hosts.get(key).map(|h| h.tab_id.clone())) else {
         show_action(
@@ -1346,14 +1668,14 @@ fn run_mutation(
         );
         return;
     };
-    window.set_docker_pending_id(container_id.into());
+    set_pending(window, pending, subject);
     let weak = window.as_weak();
-    let id = container_id.to_string();
+    let id = subject.to_string();
     runtime.spawn(async move {
         let result = rx.await;
         let _ = slint::invoke_from_event_loop(move || {
             let Some(window) = weak.upgrade() else { return };
-            window.set_docker_pending_id("".into());
+            set_pending(&window, pending, "");
             match result {
                 Err(_) => show_action(
                     &window,
@@ -1366,10 +1688,11 @@ fn run_mutation(
                     if ok {
                         show_action(&window, format!("{} {}", done, id), false);
                     } else {
-                        let why = error_text(
-                            Some(classify_docker(&res.stderr, res.exit_code, res.timed_out)),
-                            mode,
-                        );
+                        let failure = classify_docker(&res.stderr, res.exit_code, res.timed_out);
+                        let why = match (failure, conflict) {
+                            (DockerFailure::Conflict, Some(text)) => text.to_string(),
+                            _ => error_text(Some(failure), mode).to_string(),
+                        };
                         show_action(
                             &window,
                             format!("{}: {}", t("操作失败", "Action failed"), why),
@@ -1381,6 +1704,14 @@ fn run_mutation(
             window.invoke_refresh_docker_now();
         });
     });
+}
+
+/// 写入 / 清空「正在处理」标记：容器页与网络页各有自己的属性。
+fn set_pending(window: &AppWindow, pending: Pending, value: &str) {
+    match pending {
+        Pending::Container => window.set_docker_pending_id(value.into()),
+        Pending::Network => window.set_docker_network_pending(value.into()),
+    }
 }
 
 /// 进入容器终端：复制当前主机会话开新标签，连接成功后注入 `docker exec -it`。
@@ -1507,6 +1838,9 @@ fn new_host_runtime(tab_id: &str) -> HostRuntime {
         networks_last_ok: None,
         networks_busy: false,
         networks_generation: 0,
+        network_details: None,
+        network_details_busy: false,
+        network_details_generation: 0,
         snapshot_epoch: 0,
         image_usage: None,
         image_usage_epoch: 0,
@@ -2146,40 +2480,46 @@ fn refresh_networks(
     key: &str,
     force: bool,
 ) {
+    let mut want_details = false;
     let request = {
         let Some(rt) = hub.hosts.get_mut(key) else { return };
         if rt.networks_busy {
-            return;
-        }
-        if !force && rt.networks_last_ok.is_some_and(|t| t.elapsed() < FRESH_FOR) {
-            return;
-        }
-        let elev = elevation_for(rt, window.get_docker_use_sudo(), false);
-        let password = password_for(rt, &elev);
-        match exec_on(
-            handles,
-            &rt.tab_id,
-            command::network_ls(&elev),
-            password,
-            PS_TIMEOUT,
-            PS_MAX_OUTPUT,
-        ) {
-            Some(ls) => {
-                rt.networks_busy = true;
-                rt.networks_generation += 1;
-                rt.networks_status = HostStatus::Loading;
-                rt.networks_failure = None;
-                Some((ls, rt.networks_generation))
-            }
-            None => {
-                rt.networks_status = HostStatus::Offline;
-                rt.networks_failure = Some(DockerFailure::SessionLost);
-                None
+            None
+        } else if !force && rt.networks_last_ok.is_some_and(|t| t.elapsed() < FRESH_FOR) {
+            // 列表还新鲜：不重拉 ls，但详情（IPAM）可能还没取到，交给下面单独补。
+            want_details = true;
+            None
+        } else {
+            let elev = elevation_for(rt, window.get_docker_use_sudo(), false);
+            let password = password_for(rt, &elev);
+            match exec_on(
+                handles,
+                &rt.tab_id,
+                command::network_ls(&elev),
+                password,
+                PS_TIMEOUT,
+                PS_MAX_OUTPUT,
+            ) {
+                Some(ls) => {
+                    rt.networks_busy = true;
+                    rt.networks_generation += 1;
+                    rt.networks_status = HostStatus::Loading;
+                    rt.networks_failure = None;
+                    Some((ls, rt.networks_generation))
+                }
+                None => {
+                    rt.networks_status = HostStatus::Offline;
+                    rt.networks_failure = Some(DockerFailure::SessionLost);
+                    None
+                }
             }
         }
     };
     apply_section_lists(window, hub);
     let Some((ls, generation)) = request else {
+        if want_details && let Some(ctx) = refresh_ctx() {
+            probe_network_details(window, &ctx.runtime, &ctx.handles, hub, key);
+        }
         return;
     };
     let weak = window.as_weak();
@@ -2194,6 +2534,83 @@ fn refresh_networks(
             });
         });
     });
+}
+
+/// 补拉网络 IPAM（子网 / 网关 / IPv6）。
+///
+/// 与 `network ls` 分两条命令：ls 决定列表首屏，IPAM 只影响展开区的详情，
+/// 失败就留空（详情区显示 `--`），不能把整页打成 Error。
+fn probe_network_details(
+    window: &AppWindow,
+    runtime: &Arc<Runtime>,
+    handles: &Rc<RefCell<HashMap<String, SessionHandle>>>,
+    hub: &mut DockerHub,
+    key: &str,
+) {
+    let request = {
+        let Some(rt) = hub.hosts.get_mut(key) else { return };
+        if rt.network_details_busy || rt.networks.is_empty() {
+            return;
+        }
+        if rt.network_details.is_some() && rt.network_details_generation == rt.networks_generation {
+            return;
+        }
+        let names: Vec<String> = rt.networks.iter().map(|n| n.name.clone()).collect();
+        let elev = elevation_for(rt, window.get_docker_use_sudo(), false);
+        let password = password_for(rt, &elev);
+        let Some(cmd) = command::network_inspect(&names, &elev) else { return };
+        let Some(rx) = exec_on(handles, &rt.tab_id, cmd, password, PS_TIMEOUT, PS_MAX_OUTPUT) else {
+            return;
+        };
+        rt.network_details_busy = true;
+        rt.network_details_generation = rt.networks_generation;
+        Some((rx, rt.network_details_generation))
+    };
+    let Some((rx, generation)) = request else { return };
+    let weak = window.as_weak();
+    let key_owned = key.to_string();
+    runtime.spawn(async move {
+        let result = rx.await;
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(window) = weak.upgrade() else { return };
+            HUB.with(|hub| {
+                let mut hub = hub.borrow_mut();
+                apply_network_details(&window, &mut hub, &key_owned, generation, result);
+            });
+        });
+    });
+}
+
+fn apply_network_details(
+    window: &AppWindow,
+    hub: &mut DockerHub,
+    key: &str,
+    generation: u64,
+    result: Result<ExecResult, tokio::sync::oneshot::error::RecvError>,
+) {
+    {
+        let Some(rt) = hub.hosts.get_mut(key) else { return };
+        if rt.network_details_generation != generation {
+            return;
+        }
+        rt.network_details_busy = false;
+        let Ok(res) = result else { return };
+        if res.timed_out || res.error.is_some() || res.exit_code.unwrap_or(1) != 0 {
+            debug_failure("docker network inspect", &res);
+            return;
+        }
+        let parsed = parse::parse_network_inspect(&res.stdout);
+        rt.network_details = Some(
+            parsed
+                .rows
+                .into_iter()
+                .map(|detail| (detail.name, detail.ipam))
+                .collect(),
+        );
+    }
+    if hub.active.as_deref() == Some(key) {
+        apply_section_lists(window, hub);
+    }
 }
 
 fn apply_networks_result(
@@ -2240,6 +2657,12 @@ fn apply_networks_result(
     }
     if hub.active.as_deref() == Some(key) {
         apply_section_lists(window, hub);
+        // 列表落地后再补 IPAM：详情只影响展开区，晚到不影响首屏。
+        if hub.section == "networks"
+            && let Some(ctx) = refresh_ctx()
+        {
+            probe_network_details(window, &ctx.runtime, &ctx.handles, hub, key);
+        }
     }
 }
 
@@ -2704,6 +3127,7 @@ fn apply_section_lists(window: &AppWindow, hub: &mut DockerHub) {
     window.set_docker_compose_error(error_text(rt.compose_failure, rt.last_mode).into());
 
     let members = rt.network_members.as_ref();
+    let details = rt.network_details.as_ref();
     hub.networks_model.set_vec(
         rt.networks
             .iter()
@@ -2712,11 +3136,26 @@ fn apply_section_lists(window: &AppWindow, hub: &mut DockerHub) {
                     .and_then(|map| map.get(&network.name))
                     .map(Vec::as_slice)
                     .unwrap_or(&[]);
+                let ipam = details.and_then(|map| map.get(&network.name));
+                let ipv6 = ipam
+                    .and_then(|ipam| ipam.ipv6)
+                    .or(network.ipv6)
+                    .map_or(-1, i32::from);
                 DockerNetworkRow {
                     name: network.name.as_str().into(),
-                    driver: network.driver.as_str().into(),
+                    // `none` 网络的驱动在 docker 里是 `null`，按参考图显示 `--`。
+                    driver: if network.driver == "null" {
+                        "--".into()
+                    } else {
+                        network.driver.as_str().into()
+                    },
                     count_text: names.len().to_string().into(),
                     containers: names.join(", ").into(),
+                    subnet: ipam.map(|ipam| ipam.subnet.as_str()).unwrap_or("").into(),
+                    gateway: ipam.map(|ipam| ipam.gateway.as_str()).unwrap_or("").into(),
+                    ipv6,
+                    show_ipam: network.has_ipam(),
+                    deletable: !DockerNetworkInfo::is_builtin_name(&network.name),
                 }
             })
             .collect::<Vec<_>>(),

@@ -1116,3 +1116,121 @@ msgstr "创建时间"
 msgid "Tag"
 msgstr "标签"
 
+
+# Docker 网络页（列表详情 + 新增网络弹窗）
+
+msgid "Subnet"
+msgstr "子网"
+
+msgid "Gateway"
+msgstr "网关"
+
+msgid "IPv6"
+msgstr "IPv6"
+
+msgid "Enabled"
+msgstr "已启用"
+
+msgid "Disabled"
+msgstr "已禁用"
+
+msgid "Delete network"
+msgstr "删除网络"
+
+msgid "Remove network?"
+msgstr "删除网络？"
+
+msgid "Network name"
+msgstr "网络名称"
+
+msgid "Parent interface"
+msgstr "父接口"
+
+msgid "Ipvlan mode"
+msgstr "运行模式"
+
+msgid "IP range"
+msgstr "IP 范围"
+
+msgid "Enable IPv6"
+msgstr "启用 IPv6"
+
+msgid "Add network"
+msgstr "添加网络"
+
+msgid "Creating…"
+msgstr "正在创建…"
+
+msgid "Please enter a network name"
+msgstr "请输入网络名称"
+
+msgid "Please enter a subnet"
+msgstr "请输入子网"
+
+msgid "Please enter a gateway"
+msgstr "请输入网关"
+
+msgid "Please enter an IP range"
+msgstr "请输入 IP 范围"
+
+msgid "Subnet and gateway can be left empty."
+msgstr "子网与网关可留空。"
+
+msgid "This cannot be undone. If containers are still attached, disconnect them first."
+msgstr "删除后无法恢复。若仍有容器连接，请先断开。"
+
+# Docker 新建网络弹窗（四段 IP 输入 + 实时校验）
+
+msgid "Start IP"
+msgstr "起始 IP"
+
+msgid "End IP"
+msgstr "结束 IP"
+
+msgid "Prefix"
+msgstr "前缀"
+
+msgid "Each part must be 0–255"
+msgstr "每段必须是 0–255"
+
+msgid "Prefix must be 1–32"
+msgstr "前缀需为 1–32"
+
+msgid "Please enter a prefix"
+msgstr "请填写前缀"
+
+msgid "Fill in all four parts"
+msgstr "请填写完整四段"
+
+msgid "e.g. app-net"
+msgstr "例：app-net"
+
+msgid "e.g. eth0"
+msgstr "例：eth0"
+
+msgid "Use 2–128 characters"
+msgstr "名称需为 2–128 个字符"
+
+msgid "Fill in both the start and end IP"
+msgstr "请同时填写起始与结束 IP"
+
+msgid "The start IP must not be greater than the end IP"
+msgstr "起始 IP 不能大于结束 IP"
+
+msgid "The start and end must form one complete subnet block (e.g. .0–.255)"
+msgstr "起止 IP 必须构成一个完整网段（如 .0–.255）"
+
+msgid "The subnet must be a network address"
+msgstr "子网地址必须是网络地址（主机位为 0）"
+
+msgid "The gateway must be inside the subnet"
+msgstr "网关必须位于子网内"
+
+msgid "The IP range must be inside the subnet"
+msgstr "IP 范围必须位于子网内"
+
+msgid "An IP range requires a subnet"
+msgstr "IP 范围需要同时填写子网"
+
+msgid "Subnet, gateway and IP range can be left empty."
+msgstr "子网、网关与 IP 范围可留空。"

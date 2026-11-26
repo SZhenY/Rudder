@@ -23,6 +23,8 @@ import { DockerNetworksPage } from "docker_parts/networks_page.slint";
 import { DockerRegistryPage } from "docker_parts/registry_page.slint";
 import { DockerHostWelcome } from "docker_parts/host_welcome.slint";
 import { DockerCredentialsDialog } from "docker_parts/credentials.slint";
+import { DockerNetworkDialog } from "docker_parts/network_dialog.slint";
+import { ConfirmDialog } from "confirm_dialog.slint";
 import { SessionInfo } from "welcome_rows.slint";
 
 // `app.slint` 仍从本文件取类型，保持原有 import 不变。
@@ -62,6 +64,13 @@ export component DockerPage inherits Rectangle {
     in property <[DockerNetworkRow]> network-list;
     in property <string> network-status: "idle";
     in property <string> network-error;
+    /// 正在删除的网络名（行内删除按钮置灰）。
+    in property <string> network-pending;
+    /// 新增网络弹窗状态（全部由 Rust 驱动）。
+    in property <bool> network-dialog-open: false;
+    in property <bool> network-creating: false;
+    in property <string> network-create-error;
+    in property <[string]> network-parents;
 
     in property <[RegistryRepoRow]> registry-list;
     in property <string> registry-status: "idle";
@@ -137,6 +146,10 @@ export component DockerPage inherits Rectangle {
     callback refresh-images();
     callback refresh-compose();
     callback refresh-networks();
+    callback add-network();
+    callback remove-network(string);
+    callback create-network(string, string, string, string, string, string, string, string, bool);
+    callback dismiss-network-dialog();
     callback refresh-registry();
     callback registry-search(string);
     callback registry-page-prev();
@@ -162,6 +175,8 @@ export component DockerPage inherits Rectangle {
     callback dismiss-credentials();
 
     private property <string> confirm-remove-id;
+    /// 待确认删除的网络名（空 = 不显示确认框）。
+    private property <string> network-confirm;
     property <bool> on-welcome: root.active-host == "";
 
     changed on-welcome => {
@@ -315,10 +330,10 @@ export component DockerPage inherits Rectangle {
                     rows: root.network-list;
                     status: root.network-status;
                     error-text: root.network-error;
+                    pending-name: root.network-pending;
                     refresh() => { root.refresh-networks(); }
-                    add() => {}
-                    action(name) => {}
-                    toggle(name) => {}
+                    add() => { root.add-network(); }
+                    remove(name) => { root.network-confirm = name; }
                 }
                 DockerRegistryPage {
                     x: 0px;
@@ -413,7 +428,33 @@ export component DockerPage inherits Rectangle {
         dismiss => { root.dismiss-credentials(); }
     }
 
-    // --- 删除确认（整页模态：覆盖标签栏与二级导航）----------------------
+    // --- 删除网络确认（整页模态）--------------------------------------
+    ConfirmDialog {
+        is-open: root.network-confirm != "";
+        title: @tr("Remove network?");
+        message: @tr("This cannot be undone. If containers are still attached, disconnect them first.");
+        detail: root.network-confirm;
+        confirm-label: @tr("Delete network");
+        confirm => {
+            root.remove-network(root.network-confirm);
+            root.network-confirm = "";
+        }
+        cancel => { root.network-confirm = ""; }
+    }
+
+    // --- 新增网络弹窗（整页模态）--------------------------------------
+    if root.network-dialog-open : DockerNetworkDialog {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        creating: root.network-creating;
+        error-text: root.network-create-error;
+        parents: root.network-parents;
+        create(name, driver, iface, mode, subnet, gateway, range-start, range-end, ipv6) => {
+            root.create-network(name, driver, iface, mode, subnet, gateway, range-start, range-end, ipv6);
+        }
+        dismiss => { root.dismiss-network-dialog(); }
+    }
+
+    // --- 删除容器确认（整页模态：覆盖标签栏与二级导航）------------------
     if root.confirm-remove-id != "" : Rectangle {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
         background: #00000066;

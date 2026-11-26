@@ -6,7 +6,7 @@ use serde::Deserialize;
 
 use crate::docker::model::{
     ComposeProjectInfo, ContainerState, DockerContainerInfo, DockerImageInfo, DockerNetworkInfo,
-    RegistryRepo,
+    NetworkIpam, RegistryRepo,
 };
 
 /// `docker ps --format '{{json .}}'` 的一行。
@@ -198,6 +198,20 @@ struct NetworkRow {
     driver: String,
     #[serde(rename = "Scope", default)]
     scope: String,
+    /// `ls --format` 里是字符串 `"true"` / `"false"`；老版本 docker 无此字段。
+    #[serde(rename = "IPv6", default)]
+    ipv6: String,
+    #[serde(rename = "Internal", default)]
+    internal: String,
+}
+
+/// docker 的输出里布尔值有三种写法：字符串 `true` / `false`、`<no value>`、空串。
+fn parse_bool(raw: &str) -> Option<bool> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" => Some(true),
+        "false" | "0" | "no" => Some(false),
+        _ => None,
+    }
 }
 
 /// `docker network ls --format '{{json .}}'`。
@@ -215,11 +229,85 @@ pub(crate) fn parse_network_ls(stdout: &str) -> Parsed<DockerNetworkInfo> {
                 name: row.name,
                 driver: row.driver,
                 scope: row.scope,
+                ipv6: parse_bool(&row.ipv6),
+                internal: parse_bool(&row.internal).unwrap_or(false),
             }),
             Err(_) => bad_lines += 1,
         }
     }
     Parsed { rows, bad_lines }
+}
+
+/// `network inspect` 的地址池结果。
+pub(crate) struct NetworkDetail {
+    pub(crate) name: String,
+    pub(crate) ipam: NetworkIpam,
+}
+
+/// `docker network inspect --format '{{.Name}}|{{.Driver}}|{{.EnableIPv6}}|{{.Internal}}|{{range .IPAM.Config}}{{.Subnet}}~{{.Gateway}};{{end}}'`。
+///
+/// 每个网络一行。`host` / `null` 驱动的 `IPAM.Config` 为空，子网与网关留空即「无」。
+/// 多个 `IPAM.Config`（双栈网络）用 `", "` 拼接，两项都展示。
+pub(crate) fn parse_network_inspect(stdout: &str) -> Parsed<NetworkDetail> {
+    let mut rows = Vec::new();
+    let mut bad_lines = 0;
+    for line in stdout.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let fields: Vec<&str> = line.splitn(5, '|').collect();
+        if fields.len() < 5 {
+            bad_lines += 1;
+            continue;
+        }
+        let name = fields[0].trim();
+        if name.is_empty() {
+            bad_lines += 1;
+            continue;
+        }
+        let mut subnets = Vec::new();
+        let mut gateways = Vec::new();
+        for config in fields[4].split(';') {
+            let config = config.trim();
+            if config.is_empty() {
+                continue;
+            }
+            let (subnet, gateway) = config.split_once('~').unwrap_or((config, ""));
+            push_if_value(&mut subnets, subnet);
+            push_if_value(&mut gateways, gateway);
+        }
+        rows.push(NetworkDetail {
+            name: name.to_string(),
+            ipam: NetworkIpam {
+                subnet: subnets.join(", "),
+                gateway: gateways.join(", "),
+                ipv6: parse_bool(fields[2]),
+            },
+        });
+    }
+    Parsed { rows, bad_lines }
+}
+
+/// `--format` 在字段缺失时输出 `<no value>`、`<nil>` 或空串，统一当作「无」。
+fn push_if_value(out: &mut Vec<String>, raw: &str) {
+    let raw = raw.trim();
+    if raw.is_empty() || raw == "<no value>" || raw == "<nil>" || raw == "invalid" {
+        return;
+    }
+    out.push(raw.to_string());
+}
+
+/// `ls -1 /sys/class/net`：远端网卡名，过滤 `lo`，供新增网络的「父接口」下拉使用。
+pub(crate) fn parse_netifs(stdout: &str) -> Vec<String> {
+    let mut out: Vec<String> = stdout
+        .lines()
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && *name != "lo")
+        .map(ToOwned::to_owned)
+        .collect();
+    out.dedup();
+    out
 }
 
 /// 一个容器所属的网络集合。
@@ -521,6 +609,53 @@ mod tests {
         assert_eq!(rows[0].networks, vec!["backend", "bridge"]);
         assert_eq!(rows[1].name, "old");
         assert_eq!(rows[1].networks, vec!["bridge"]);
+    }
+
+    #[test]
+    fn network_ls_reads_ipv6_and_internal() {
+        let out = parse_network_ls(concat!(
+            r#"{"ID":"n1","Name":"dual","Driver":"bridge","Scope":"local","IPv6":"true","Internal":"false"}"#,
+            "\n",
+            r#"{"ID":"n2","Name":"old","Driver":"bridge","Scope":"local"}"#
+        ));
+        assert_eq!(out.rows.len(), 2);
+        assert_eq!(out.rows[0].ipv6, Some(true));
+        assert!(!out.rows[0].internal);
+        // 老版本 docker 没有这两个字段：ipv6 必须是「未知」而不是「已禁用」。
+        assert_eq!(out.rows[1].ipv6, None);
+        assert!(!out.rows[1].internal);
+    }
+
+    #[test]
+    fn network_inspect_reads_ipam() {
+        let out = parse_network_inspect(concat!(
+            "mynet|bridge|false|false|172.18.0.0/16~172.18.0.1;\n",
+            "dual|bridge|true|false|172.19.0.0/16~172.19.0.1;2001:db8::/64~2001:db8::1;\n",
+            "host|host|false|false|\n",
+            "none|null|false|false|\n",
+            "weird|bridge|false|false|<no value>~<no value>;\n",
+            "broken|bridge\n"
+        ));
+        assert_eq!(out.rows.len(), 5);
+        assert_eq!(out.bad_lines, 1);
+        assert_eq!(out.rows[0].ipam.subnet, "172.18.0.0/16");
+        assert_eq!(out.rows[0].ipam.gateway, "172.18.0.1");
+        assert_eq!(out.rows[1].ipam.subnet, "172.19.0.0/16, 2001:db8::/64");
+        assert_eq!(out.rows[1].ipam.gateway, "172.19.0.1, 2001:db8::1");
+        assert_eq!(out.rows[1].ipam.ipv6, Some(true));
+        assert_eq!(out.rows[2].ipam.subnet, "");
+        assert_eq!(out.rows[4].ipam.subnet, "");
+        assert!(parse_network_inspect("").rows.is_empty());
+    }
+
+    #[test]
+    fn netifs_filter_loopback() {
+        assert_eq!(
+            parse_netifs("lo\neth0\neth0.50\n\n"),
+            vec!["eth0".to_string(), "eth0.50".to_string()]
+        );
+        assert!(parse_netifs("").is_empty());
+        assert!(parse_netifs("lo\n").is_empty());
     }
 
     #[test]

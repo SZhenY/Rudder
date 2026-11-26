@@ -204,6 +204,10 @@ export component LabeledInput inherits VerticalLayout {
     in property <bool> auto-focus: false;   // grab focus when shown (dialog fields)
     in property <brush> input-background: Theme.bg-root;
     in property <brush> idle-border: Theme.border-subtle;
+    /// 校验未通过：外框转红、`hint` 用 danger 色。
+    in property <bool> invalid: false;
+    /// 标签行右侧的小字提示（校验说明 / 未填完提醒），不额外占行高。
+    in property <string> hint;
     callback accepted();   // Enter pressed in the field
     callback canceled();   // Esc pressed in the field (#140-3)
     spacing: Theme.sp-4;
@@ -224,13 +228,24 @@ export component LabeledInput inherits VerticalLayout {
         }
     }
 
-    FieldLabel { text: label; }
+    HorizontalLayout {
+        spacing: Theme.sp-8;
+        FieldLabel { text: root.label; horizontal-stretch: 1; }
+        if root.hint != "" : Text {
+            text: root.hint;
+            color: root.invalid ? Theme.danger : Theme.text-muted;
+            font-size: Theme.fs-xs;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
 
     Rectangle {
         height: 32px * Theme.ui-scale;
         border-radius: Theme.radius-sm;
         border-width: 1px;
-        border-color: input.has-focus ? Theme.accent : root.idle-border;
+        border-color: input.has-focus ? Theme.accent
+            : (root.invalid ? Theme.danger : root.idle-border);
         background: root.input-background;
 
         input := TextInput {

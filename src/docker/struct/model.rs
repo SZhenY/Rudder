@@ -84,13 +84,37 @@ impl ComposeProjectInfo {
     }
 }
 
-/// `docker network ls` 的一行 + `network inspect` 关联的容器名。
+/// `docker network ls` 的一行；IPAM 细节来自 `network inspect`（见 `NetworkIpam`）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DockerNetworkInfo {
     pub(crate) id: String,
     pub(crate) name: String,
     pub(crate) driver: String,
     pub(crate) scope: String,
+    /// `ls --format` 的 `IPv6`；老版本 docker 缺该字段时为 None（不默认成「已禁用」）。
+    pub(crate) ipv6: Option<bool>,
+    /// `ls --format` 的 `Internal`，缺省 false。
+    pub(crate) internal: bool,
+}
+
+impl DockerNetworkInfo {
+    /// 内置网络由 docker 自己创建，不可删除、也不可用作新建名称。
+    pub(crate) fn is_builtin_name(name: &str) -> bool {
+        matches!(name, "bridge" | "host" | "none")
+    }
+
+    /// `host` 与 `null` 驱动没有 IPAM，详情区不显示子网 / 网关 / IPv6。
+    pub(crate) fn has_ipam(&self) -> bool {
+        self.driver != "host" && self.driver != "null"
+    }
+}
+
+/// `network inspect` 取到的地址池信息；多个 `IPAM.Config`（双栈）用 `", "` 拼接。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct NetworkIpam {
+    pub(crate) subnet: String,
+    pub(crate) gateway: String,
+    pub(crate) ipv6: Option<bool>,
 }
 
 /// Docker Hub 搜索结果。

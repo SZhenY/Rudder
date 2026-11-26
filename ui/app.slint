@@ -321,6 +321,11 @@ export component AppWindow inherits Window {
     in property <[DockerNetworkRow]> docker-network-list;
     in property <string> docker-network-status: "idle";
     in property <string> docker-network-error;
+    in property <string> docker-network-pending;
+    in property <bool> docker-network-dialog-open: false;
+    in property <bool> docker-network-creating: false;
+    in property <string> docker-network-create-error;
+    in property <[string]> docker-network-parents;
     in property <[RegistryRepoRow]> docker-registry-list;
     in property <string> docker-registry-status: "idle";
     in property <string> docker-registry-error;
@@ -372,6 +377,10 @@ export component AppWindow inherits Window {
     callback docker-refresh-images();
     callback docker-refresh-compose();
     callback docker-refresh-networks();
+    callback docker-add-network();
+    callback docker-remove-network(string);
+    callback docker-create-network(string, string, string, string, string, string, string, string, bool);
+    callback docker-dismiss-network-dialog();
     callback docker-refresh-registry();
     callback docker-registry-search(string);
     callback docker-registry-prev();
@@ -1603,6 +1612,11 @@ export component AppWindow inherits Window {
                     network-list: root.docker-network-list;
                     network-status: root.docker-network-status;
                     network-error: root.docker-network-error;
+                    network-pending: root.docker-network-pending;
+                    network-dialog-open: root.docker-network-dialog-open;
+                    network-creating: root.docker-network-creating;
+                    network-create-error: root.docker-network-create-error;
+                    network-parents: root.docker-network-parents;
                     registry-list: root.docker-registry-list;
                     registry-status: root.docker-registry-status;
                     registry-error: root.docker-registry-error;
@@ -1673,6 +1687,12 @@ export component AppWindow inherits Window {
                     refresh-images() => { root.docker-refresh-images(); }
                     refresh-compose() => { root.docker-refresh-compose(); }
                     refresh-networks() => { root.docker-refresh-networks(); }
+                    add-network() => { root.docker-add-network(); }
+                    remove-network(name) => { root.docker-remove-network(name); }
+                    create-network(name, driver, iface, mode, subnet, gateway, range-start, range-end, ipv6) => {
+                        root.docker-create-network(name, driver, iface, mode, subnet, gateway, range-start, range-end, ipv6);
+                    }
+                    dismiss-network-dialog() => { root.docker-dismiss-network-dialog(); }
                     refresh-registry() => { root.docker-refresh-registry(); }
                     registry-search(query) => { root.docker-registry-search(query); }
                     registry-page-prev() => { root.docker-registry-prev(); }

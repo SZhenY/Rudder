@@ -1094,3 +1094,121 @@ msgstr "Created"
 msgid "Tag"
 msgstr "Tag"
 
+
+# Docker 网络页（列表详情 + 新增网络弹窗）
+
+msgid "Subnet"
+msgstr "Subnet"
+
+msgid "Gateway"
+msgstr "Gateway"
+
+msgid "IPv6"
+msgstr "IPv6"
+
+msgid "Enabled"
+msgstr "Enabled"
+
+msgid "Disabled"
+msgstr "Disabled"
+
+msgid "Delete network"
+msgstr "Delete network"
+
+msgid "Remove network?"
+msgstr "Remove network?"
+
+msgid "Network name"
+msgstr "Network name"
+
+msgid "Parent interface"
+msgstr "Parent interface"
+
+msgid "Ipvlan mode"
+msgstr "Ipvlan mode"
+
+msgid "IP range"
+msgstr "IP range"
+
+msgid "Enable IPv6"
+msgstr "Enable IPv6"
+
+msgid "Add network"
+msgstr "Add network"
+
+msgid "Creating…"
+msgstr "Creating…"
+
+msgid "Please enter a network name"
+msgstr "Please enter a network name"
+
+msgid "Please enter a subnet"
+msgstr "Please enter a subnet"
+
+msgid "Please enter a gateway"
+msgstr "Please enter a gateway"
+
+msgid "Please enter an IP range"
+msgstr "Please enter an IP range"
+
+msgid "Subnet and gateway can be left empty."
+msgstr "Subnet and gateway can be left empty."
+
+msgid "This cannot be undone. If containers are still attached, disconnect them first."
+msgstr "This cannot be undone. If containers are still attached, disconnect them first."
+
+# Docker 新建网络弹窗（四段 IP 输入 + 实时校验）
+
+msgid "Start IP"
+msgstr "Start IP"
+
+msgid "End IP"
+msgstr "End IP"
+
+msgid "Prefix"
+msgstr "Prefix"
+
+msgid "Each part must be 0–255"
+msgstr "Each part must be 0–255"
+
+msgid "Prefix must be 1–32"
+msgstr "Prefix must be 1–32"
+
+msgid "Please enter a prefix"
+msgstr "Please enter a prefix"
+
+msgid "Fill in all four parts"
+msgstr "Fill in all four parts"
+
+msgid "e.g. app-net"
+msgstr "e.g. app-net"
+
+msgid "e.g. eth0"
+msgstr "e.g. eth0"
+
+msgid "Use 2–128 characters"
+msgstr "Use 2–128 characters"
+
+msgid "Fill in both the start and end IP"
+msgstr "Fill in both the start and end IP"
+
+msgid "The start IP must not be greater than the end IP"
+msgstr "The start IP must not be greater than the end IP"
+
+msgid "The start and end must form one complete subnet block (e.g. .0–.255)"
+msgstr "The start and end must form one complete subnet block (e.g. .0–.255)"
+
+msgid "The subnet must be a network address"
+msgstr "The subnet must be a network address"
+
+msgid "The gateway must be inside the subnet"
+msgstr "The gateway must be inside the subnet"
+
+msgid "The IP range must be inside the subnet"
+msgstr "The IP range must be inside the subnet"
+
+msgid "An IP range requires a subnet"
+msgstr "An IP range requires a subnet"
+
+msgid "Subnet, gateway and IP range can be left empty."
+msgstr "Subnet, gateway and IP range can be left empty."

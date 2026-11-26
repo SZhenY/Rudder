@@ -149,6 +149,259 @@ pub(crate) fn network_ls(elev: &Elevation) -> String {
     wrap(elev, "docker network ls --format '{{json .}}'")
 }
 
+/// 建网驱动。`host` / `none` 只用于内置网络、不能再新建；`overlay` 需要 Swarm。
+pub(crate) const NETWORK_DRIVERS: &[&str] = &["bridge", "macvlan", "ipvlan"];
+/// ipvlan 的运行模式（`-o ipvlan_mode=`）。Docker 的 macvlan 不暴露运行模式。
+pub(crate) const IPVLAN_MODES: &[&str] = &["l2", "l3"];
+
+/// 网络名：2–128 位、首字符字母或数字、仅 `A-Za-z0-9_.-`（Docker libnetwork 规则）。
+///
+/// 不复用 `checked_id`：容器 id 允许单字符且错误文案是「容器 ID 非法」。
+pub(crate) fn checked_network_name(name: &str) -> Result<&str, ()> {
+    let name = name.trim();
+    let bytes = name.as_bytes();
+    if bytes.len() < 2 || bytes.len() > 128 {
+        return Err(());
+    }
+    if !bytes[0].is_ascii_alphanumeric() {
+        return Err(());
+    }
+    if !bytes
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+    {
+        return Err(());
+    }
+    Ok(name)
+}
+
+/// 网卡名（`-o parent=`）：`A-Za-z0-9_.:@-`，最长 64 位。VLAN 子接口形如 `eth0.50`。
+pub(crate) fn checked_iface(name: &str) -> Result<&str, ()> {
+    let name = name.trim();
+    if name.is_empty() || name.len() > 64 {
+        return Err(());
+    }
+    if !name
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'@' | b'-'))
+    {
+        return Err(());
+    }
+    Ok(name)
+}
+
+/// 一次 `network inspect` 取全部网络的 IPAM，每个网络一行。
+///
+/// 显式传网络名（来自 `network ls`，已过白名单），不用 `$(...)`；`;` 只出现在
+/// 模板字符串内部，四档提权都能直接用。
+pub(crate) fn network_inspect(names: &[String], elev: &Elevation) -> Option<String> {
+    const MAX_NAMES: usize = 500;
+    if names.is_empty() || names.len() > MAX_NAMES {
+        return None;
+    }
+    let mut list = String::new();
+    for name in names {
+        let name = checked_network_name(name).ok()?;
+        if !list.is_empty() {
+            list.push(' ');
+        }
+        list.push_str(name);
+    }
+    Some(wrap(
+        elev,
+        &format!(
+            "docker network inspect --format '{{{{.Name}}}}|{{{{.Driver}}}}|{{{{.EnableIPv6}}}}|{{{{.Internal}}}}|{{{{range .IPAM.Config}}}}{{{{.Subnet}}}}~{{{{.Gateway}}}};{{{{end}}}}' {list}"
+        ),
+    ))
+}
+
+/// `docker network rm -- NAME`。
+pub(crate) fn network_rm(name: &str, elev: &Elevation) -> Result<String, ()> {
+    let name = checked_network_name(name)?;
+    Ok(wrap(elev, &format!("docker network rm -- {name}")))
+}
+
+/// `docker network create`。
+///
+/// `parent` 只对 macvlan / ipvlan 生效，`mode` 只对 ipvlan 生效；传错直接拒绝，
+/// 避免拼出 docker 不认识的参数。子网 / 网关 / IP 范围留空即由 Docker 自动分配。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn network_create(
+    name: &str,
+    driver: &str,
+    parent: &str,
+    mode: &str,
+    subnet: &str,
+    gateway: &str,
+    range_start: &str,
+    range_end: &str,
+    ipv6: bool,
+    elev: &Elevation,
+) -> Result<String, ()> {
+    let name = checked_network_name(name)?;
+    if !NETWORK_DRIVERS.contains(&driver) {
+        return Err(());
+    }
+    let mut cmd = format!("docker network create --driver {driver}");
+    if !subnet.trim().is_empty() {
+        cmd.push_str(&format!(" --subnet {}", checked_subnet(subnet)?));
+    }
+    if !gateway.trim().is_empty() {
+        let gateway = checked_gateway(gateway)?;
+        // IPv4 网关必须落在子网内；IPv6 交给 docker 判。
+        if !subnet.trim().is_empty() && !gateway.contains(':') && !subnet_contains(subnet, gateway) {
+            return Err(());
+        }
+        cmd.push_str(&format!(" --gateway {gateway}"));
+    }
+    if !range_start.trim().is_empty() || !range_end.trim().is_empty() {
+        // docker 要求 --ip-range 必须与 --subnet 同时出现，且只收 CIDR。
+        if subnet.trim().is_empty() {
+            return Err(());
+        }
+        let cidr = ipv4_range_to_cidr(range_start, range_end)?;
+        let net = cidr.split_once('/').map_or("", |(addr, _)| addr);
+        // 池是连续块，两端都在子网内即整块在内。
+        if !subnet_contains(subnet, net) || !subnet_contains(subnet, range_end) {
+            return Err(());
+        }
+        cmd.push_str(&format!(" --ip-range {cidr}"));
+    }
+    if ipv6 {
+        cmd.push_str(" --ipv6");
+    }
+    match driver {
+        "macvlan" | "ipvlan" => {
+            cmd.push_str(&format!(" -o parent={}", checked_iface(parent)?));
+        }
+        _ => {
+            if !parent.trim().is_empty() || !mode.trim().is_empty() {
+                return Err(());
+            }
+        }
+    }
+    if driver == "ipvlan" {
+        if !mode.trim().is_empty() {
+            if !IPVLAN_MODES.contains(&mode) {
+                return Err(());
+            }
+            cmd.push_str(&format!(" -o ipvlan_mode={mode}"));
+        }
+    } else if !mode.trim().is_empty() {
+        return Err(());
+    }
+    Ok(wrap(elev, &format!("{cmd} -- {name}")))
+}
+
+/// 远端网卡列表：新增网络的「父接口」下拉候选。只用 `ls`，不依赖 iproute2。
+pub(crate) fn host_netifs(elev: &Elevation) -> String {
+    wrap(elev, "ls -1 /sys/class/net")
+}
+
+/// 「起始 IP + 结束 IP」合成 `--ip-range` 需要的 CIDR。
+///
+/// Docker 的 IP 池只接受 CIDR，且必须恰好是一个按块大小对齐的 2 的幂块
+/// （`.0`–`.255` → `/24`）。随便给两个地址 docker 会拒绝或按整段分配。
+pub(crate) fn ipv4_range_to_cidr(start: &str, end: &str) -> Result<String, ()> {
+    let start: std::net::Ipv4Addr = start.trim().parse().map_err(|_| ())?;
+    let end: std::net::Ipv4Addr = end.trim().parse().map_err(|_| ())?;
+    let (s, e) = (u32::from(start), u32::from(end));
+    if e < s {
+        return Err(());
+    }
+    // u64：0.0.0.0–255.255.255.255 时 count = 2^32，u32 会溢出。
+    let count = u64::from(e - s) + 1;
+    if !count.is_power_of_two() || u64::from(s) % count != 0 {
+        return Err(());
+    }
+    let prefix = 32 - count.trailing_zeros() as u8;
+    Ok(format!("{}/{}", std::net::Ipv4Addr::from(s), prefix))
+}
+
+/// 严格 IPv4 CIDR：必须是网络地址、前缀 1–32；含 `:` 的仍走宽松校验（保留 IPv6 能力）。
+fn checked_subnet(value: &str) -> Result<&str, ()> {
+    let value = value.trim();
+    if value.contains(':') {
+        return checked_cidr(value);
+    }
+    let (addr, bits) = value.split_once('/').ok_or(())?;
+    let ip: std::net::Ipv4Addr = addr.parse().map_err(|_| ())?;
+    let prefix: u8 = bits.parse().map_err(|_| ())?;
+    if prefix == 0 || prefix > 32 {
+        return Err(());
+    }
+    let size = 1u64 << (32 - prefix);
+    if u64::from(u32::from(ip)) % size != 0 {
+        return Err(());
+    }
+    Ok(value)
+}
+
+/// 网关地址：IPv4 严格解析，IPv6 沿用宽松形状校验。
+fn checked_gateway(value: &str) -> Result<&str, ()> {
+    let value = value.trim();
+    if value.contains(':') {
+        return checked_ip(value);
+    }
+    let _: std::net::Ipv4Addr = value.parse().map_err(|_| ())?;
+    Ok(value)
+}
+
+/// `addr` 是否落在 `subnet`（CIDR）内；任一侧解析失败一律 false。
+pub(crate) fn subnet_contains(subnet: &str, addr: &str) -> bool {
+    let (Some((net, bits)), Ok(addr)) = (
+        subnet.trim().split_once('/'),
+        addr.trim().parse::<std::net::Ipv4Addr>(),
+    ) else {
+        return false;
+    };
+    let (Ok(net), Ok(prefix)) = (net.parse::<std::net::Ipv4Addr>(), bits.parse::<u8>()) else {
+        return false;
+    };
+    if prefix > 32 {
+        return false;
+    }
+    let size = 1u64 << (32 - prefix);
+    let base = u64::from(u32::from(net));
+    let value = u64::from(u32::from(addr));
+    value >= base && value < base + size
+}
+
+/// CIDR 形状校验（`addr/bits`）。真正的合法性由 docker 判定，这里只挡明显错误。
+fn checked_cidr(value: &str) -> Result<&str, ()> {
+    let value = value.trim();
+    let (addr, bits) = value.split_once('/').ok_or(())?;
+    if addr.is_empty() || bits.is_empty() {
+        return Err(());
+    }
+    if !addr
+        .bytes()
+        .all(|b| b.is_ascii_hexdigit() || matches!(b, b'.' | b':'))
+    {
+        return Err(());
+    }
+    let bits: u8 = bits.parse().map_err(|_| ())?;
+    if bits > 128 {
+        return Err(());
+    }
+    Ok(value)
+}
+
+/// IPv4 / IPv6 地址形状校验，同上。
+fn checked_ip(value: &str) -> Result<&str, ()> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Err(());
+    }
+    if !value
+        .bytes()
+        .all(|b| b.is_ascii_hexdigit() || matches!(b, b'.' | b':'))
+    {
+        return Err(());
+    }
+    Ok(value)
+}
+
 /// 镜像使用情况：运行中容器引用的镜像 ID，每行一个。
 ///
 /// 只传入 `docker ps` 里 state 为 running 的容器（调用方过滤），stop 掉的容器不再
@@ -509,6 +762,120 @@ mod tests {
             .contains("sudo -n env PATH=\"$PATH\" systemctl stop docker"));
         assert!(service_stop(&direct()).ends_with("systemctl stop docker"));
         assert!(!probe().contains("sudo -S"));
+    }
+
+    #[test]
+    fn network_commands_validate_and_quote() {
+        let elev = direct();
+
+        assert!(network_rm("web", &elev)
+            .unwrap()
+            .ends_with("docker network rm -- web"));
+        // 内置网络在控制层拦截，命令层只做名称校验。
+        assert!(network_rm("bridge", &elev).is_ok());
+        assert!(network_rm("bad name", &elev).is_err());
+
+        let cmd = network_create(
+            "mynet",
+            "bridge",
+            "",
+            "",
+            "172.18.0.0/16",
+            "172.18.0.1",
+            "",
+            "",
+            false,
+            &elev,
+        )
+        .unwrap();
+        assert!(cmd.ends_with(
+            "docker network create --driver bridge --subnet 172.18.0.0/16 --gateway 172.18.0.1 -- mynet"
+        ));
+        assert!(!cmd.contains("--ipv6"));
+
+        // 起止 IP 合成 CIDR：.0–.255 → /24，.128–.255 → /25。
+        let cmd = network_create(
+            "pool", "bridge", "", "", "10.0.0.0/24", "", "10.0.0.0", "10.0.0.255", false, &elev,
+        )
+        .unwrap();
+        assert!(cmd.contains("--ip-range 10.0.0.0/24"));
+
+        let cmd = network_create(
+            "half", "bridge", "", "", "10.0.0.0/24", "", "10.0.0.128", "10.0.0.255", false, &elev,
+        )
+        .unwrap();
+        assert!(cmd.contains("--ip-range 10.0.0.128/25"));
+
+        let cmd = network_create("mac", "macvlan", "eth0.50", "", "", "", "", "", true, &elev).unwrap();
+        assert!(cmd.contains("-o parent=eth0.50"));
+        assert!(cmd.contains("--ipv6"));
+        assert!(!cmd.contains("ipvlan_mode"));
+
+        let cmd = network_create(
+            "ipnet", "ipvlan", "eth0", "l3", "10.0.0.0/24", "", "", "", false, &elev,
+        )
+        .unwrap();
+        assert!(cmd.contains("-o parent=eth0"));
+        assert!(cmd.contains("-o ipvlan_mode=l3"));
+        assert!(cmd.ends_with("-- ipnet"));
+
+        // 驱动与附加参数不匹配时直接拒绝，避免拼出 docker 不认识的参数。
+        assert!(network_create("b", "bridge", "eth0", "", "", "", "", "", false, &elev).is_err());
+        assert!(network_create("b", "bridge", "", "l2", "", "", "", "", false, &elev).is_err());
+        assert!(network_create("m", "macvlan", "eth0", "l2", "", "", "", "", false, &elev).is_err());
+        // 非法驱动 / 名称 / 网卡 / 子网 / 起止不成网段 / 范围在子网外 / 网关在子网外。
+        assert!(network_create("x", "host", "", "", "", "", "", "", false, &elev).is_err());
+        assert!(network_create("a", "bridge", "", "", "", "", "", "", false, &elev).is_err());
+        assert!(network_create("m", "macvlan", "eth 0", "", "", "", "", "", false, &elev).is_err());
+        assert!(network_create("m", "bridge", "", "", "10.0.0.0", "", "", "", false, &elev).is_err());
+        assert!(network_create("m", "bridge", "", "", "10.0.0.5/24", "", "", "", false, &elev).is_err());
+        assert!(network_create("m", "bridge", "", "", "", "", "10.0.0.0", "10.0.0.255", false, &elev).is_err());
+        assert!(network_create("m", "bridge", "", "", "10.0.0.0/24", "", "10.0.0.1", "10.0.0.254", false, &elev).is_err());
+        assert!(network_create("m", "bridge", "", "", "10.0.0.0/24", "", "", "10.0.0.255", false, &elev).is_err());
+        assert!(network_create("m", "bridge", "", "", "10.0.0.0/24", "", "10.0.1.0", "10.0.1.255", false, &elev).is_err());
+        assert!(network_create("m", "bridge", "", "", "10.0.0.0/24", "10.0.1.1", "", "", false, &elev).is_err());
+
+        // su 档整段被单引号包住，名称里的字符不会破坏外层。
+        let su = Elevation::su("root");
+        let cmd = network_create("my-net", "bridge", "", "", "", "", "", "", false, &su).unwrap();
+        assert!(cmd.contains("su - root -c '") && cmd.contains("docker network create"));
+    }
+
+    #[test]
+    fn ipv4_range_maps_to_aligned_cidr() {
+        assert_eq!(ipv4_range_to_cidr("192.168.1.0", "192.168.1.255").unwrap(), "192.168.1.0/24");
+        assert_eq!(ipv4_range_to_cidr("192.168.1.128", "192.168.1.255").unwrap(), "192.168.1.128/25");
+        assert_eq!(ipv4_range_to_cidr("192.168.1.0", "192.168.1.127").unwrap(), "192.168.1.0/25");
+        assert_eq!(ipv4_range_to_cidr("10.0.0.0", "10.0.255.255").unwrap(), "10.0.0.0/16");
+        assert_eq!(ipv4_range_to_cidr("10.0.0.0", "10.0.0.63").unwrap(), "10.0.0.0/26");
+        assert_eq!(ipv4_range_to_cidr("10.0.0.1", "10.0.0.1").unwrap(), "10.0.0.1/32");
+        // 全 0 到全 1：count = 2^32，只有 u64 不溢出。
+        assert_eq!(ipv4_range_to_cidr("0.0.0.0", "255.255.255.255").unwrap(), "0.0.0.0/0");
+        // 前后空格被 trim。
+        assert_eq!(ipv4_range_to_cidr(" 10.0.0.0 ", "10.0.0.255 ").unwrap(), "10.0.0.0/24");
+
+        // 起 > 止 / 段数不是 2 的幂 / 未对齐 / 带斜杠 / 空串。
+        assert!(ipv4_range_to_cidr("10.0.0.255", "10.0.0.0").is_err());
+        assert!(ipv4_range_to_cidr("10.0.0.1", "10.0.0.254").is_err());
+        assert!(ipv4_range_to_cidr("10.0.0.100", "10.0.0.227").is_err());
+        assert!(ipv4_range_to_cidr("10.0.0.64", "10.0.0.128").is_err());
+        assert!(ipv4_range_to_cidr("10.0.0.0/24", "10.0.0.255").is_err());
+        assert!(ipv4_range_to_cidr("", "").is_err());
+    }
+
+    #[test]
+    fn network_inspect_lists_names() {
+        let cmd = network_inspect(&["bridge".to_string(), "web".to_string()], &direct()).unwrap();
+        assert!(cmd.contains("docker network inspect --format"));
+        assert!(cmd.contains("{{range .IPAM.Config}}"));
+        assert!(cmd.ends_with(" bridge web"));
+        assert!(network_inspect(&[], &direct()).is_none());
+        assert!(network_inspect(&["bad name".to_string()], &direct()).is_none());
+    }
+
+    #[test]
+    fn netifs_reads_sysfs() {
+        assert!(host_netifs(&direct()).ends_with("ls -1 /sys/class/net"));
     }
 
     #[test]

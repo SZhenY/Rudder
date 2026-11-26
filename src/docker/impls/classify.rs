@@ -59,6 +59,10 @@ pub(crate) fn classify(stderr: &str, exit_code: Option<i32>, timed_out: bool) ->
     {
         return DockerFailure::NotFound;
     }
+    // 网络：`network foo not found`（删除 / 查询不存在的网络）。
+    if msg.contains("network ") && msg.contains("not found") {
+        return DockerFailure::NotFound;
+    }
     if msg.contains("toomanyrequests")
         || msg.contains("tls handshake timeout")
         || msg.contains("i/o timeout")
@@ -69,6 +73,9 @@ pub(crate) fn classify(stderr: &str, exit_code: Option<i32>, timed_out: bool) ->
     if msg.contains("is already in use")
         || msg.contains("container is not running")
         || msg.contains("conflict")
+        // 网络：仍有端点占用 / 同名网络已存在。
+        || msg.contains("has active endpoints")
+        || msg.contains("already exists")
     {
         return DockerFailure::Conflict;
     }
@@ -159,5 +166,35 @@ mod tests {
         );
         assert_eq!(classify("", None, true), DockerFailure::Timeout);
         assert_eq!(classify("something else", Some(1), false), DockerFailure::Other);
+    }
+
+    #[test]
+    fn maps_network_failures() {
+        // 仍有容器端点：属于冲突，UI 用专属文案提示先断开容器。
+        assert_eq!(
+            classify(
+                "Error response from daemon: error while removing network: network web has active endpoints",
+                Some(1),
+                false
+            ),
+            DockerFailure::Conflict
+        );
+        // 建网重名。
+        assert_eq!(
+            classify(
+                "Error response from daemon: network with name web already exists",
+                Some(1),
+                false
+            ),
+            DockerFailure::Conflict
+        );
+        assert_eq!(
+            classify(
+                "Error response from daemon: network web not found",
+                Some(1),
+                false
+            ),
+            DockerFailure::NotFound
+        );
     }
 }

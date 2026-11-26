@@ -330,6 +330,71 @@ pub fn run() -> Result<()> {
             }
         });
 
+        // --- 网络增删 ---------------------------------------------------
+        let add_network_weak = window.as_weak();
+        let add_network_runtime = ctx.runtime.clone();
+        let add_network_handles = handles.clone();
+        window.on_docker_add_network(move || {
+            if let Some(w) = add_network_weak.upgrade() {
+                let key = w.get_docker_active_host().to_string();
+                super::docker::open_network_dialog(
+                    &w,
+                    &add_network_runtime,
+                    &add_network_handles,
+                    &key,
+                );
+            }
+        });
+
+        let remove_network_weak = window.as_weak();
+        let remove_network_runtime = ctx.runtime.clone();
+        let remove_network_handles = handles.clone();
+        window.on_docker_remove_network(move |name| {
+            if let Some(w) = remove_network_weak.upgrade() {
+                let key = w.get_docker_active_host().to_string();
+                super::docker::remove_network(
+                    &w,
+                    &remove_network_runtime,
+                    &remove_network_handles,
+                    &key,
+                    name.as_str(),
+                );
+            }
+        });
+
+        let create_network_weak = window.as_weak();
+        let create_network_runtime = ctx.runtime.clone();
+        let create_network_handles = handles.clone();
+        window.on_docker_create_network(
+            move |name, driver, iface, mode, subnet, gateway, range_start, range_end, ipv6| {
+                if let Some(w) = create_network_weak.upgrade() {
+                    let key = w.get_docker_active_host().to_string();
+                    super::docker::create_network(
+                        &w,
+                        &create_network_runtime,
+                        &create_network_handles,
+                        &key,
+                        name.as_str(),
+                        driver.as_str(),
+                        iface.as_str(),
+                        mode.as_str(),
+                        subnet.as_str(),
+                        gateway.as_str(),
+                        range_start.as_str(),
+                        range_end.as_str(),
+                        ipv6,
+                    );
+                }
+            },
+        );
+
+        let dismiss_network_weak = window.as_weak();
+        window.on_docker_dismiss_network_dialog(move || {
+            if let Some(w) = dismiss_network_weak.upgrade() {
+                super::docker::dismiss_network_dialog(&w);
+            }
+        });
+
         let refresh_registry_weak = window.as_weak();
         window.on_docker_refresh_registry(move || {
             if let Some(w) = refresh_registry_weak.upgrade() {

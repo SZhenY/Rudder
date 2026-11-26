@@ -1,13 +1,11 @@
-//! 网络列表：三列表格，行可展开看关联容器（第一批只读，新增 / 删除置灰）。
+//! 网络列表：三列表格，行展开后整组变为浅底卡片，详情为「子网 / 网关 / IPv6 / 容器 / 操作」。
 //!
-//! 关联容器由 Rust 从容器侧汇总（`docker ps -a` + inspect），停止的容器也算。
-//! 展开高度直接进 `Flickable.content-height` 的算式：`for` 循环下 Slint #407 不会
-//! 自动按子项算内容高度，只靠 `preferred-height` 会让最后一行展开后被底边裁掉。
-//!
-//! 卡片内的表头与列表均为显式定位，卡片本身不参与首选高度计算（见 list_card.slint），
-//! 因此切页时页头 / 卡片 / 统计条的位置恒定，不会整页从底边弹入。
+//! 展开高度只由一条进度属性 `expand-prog` 驱动：行高、`Flickable.content-height`、
+//! 箭头旋转、详情与卡片底色全部读它。Slint 的 `for` 循环下 Flickable 不会自动按
+//! 子项算内容高度（#407），所以 content-height 必须手算，且必须与行高同源 ——
+//! 两处各写一套 `expanded ? h : 0` 会出现「行已长高、内容高度还在旧值」的裁切。
 
-import { Theme } from "../theme.slint";
+import { Theme, AnimationSettings } from "../theme.slint";
 import { IconText } from "../components/text.slint";
 import { StateSurface } from "../components/interactive.slint";
 import { DockerTip } from "common.slint";
@@ -36,13 +34,110 @@ export component DockerNetworksPage inherits Rectangle {
     in property <[DockerNetworkRow]> rows;
     in property <string> status: "idle";
     in property <string> error-text;
-    /// 当前展开的网络行；-1 = 全部收起。
-    in-out property <int> expanded-index: -1;
+    /// 正在删除的网络名（Rust 下发，删除按钮置灰）。
+    in property <string> pending-name;
 
     callback refresh();
     callback add();
-    callback action(string);
-    callback toggle(string);
+    callback remove(string);
+
+    // ---- 展开状态（页面级，不随行重建而丢失）----------------------------
+    private property <string> open-name: "";
+    private property <string> closing-name: "";
+    private property <string> pending-open: "";
+    private property <length> open-detail-h: 0px;
+    private property <length> pending-h: 0px;
+    /// 动画目标值：toggled 只改它，duration 也只读它，避免与进度属性形成绑定环。
+    private property <bool> expanded: false;
+    /// 唯一动画源：1 = 展开，0 = 收起；行高与 content-height 都读它。
+    private property <float> expand-prog: root.expanded ? 1.0 : 0.0;
+
+    // ---- 详情区排版 -----------------------------------------------------
+    private property <length> kv-h: 26px * Theme.ui-zoom;
+    private property <length> kv-label-w: 96px * Theme.ui-zoom;
+    private property <length> kv-gap: Theme.sp-6;
+    private property <length> kv-pad: Theme.sp-12;
+
+    pure function is-active(name: string) -> bool {
+        return name == root.open-name || name == root.closing-name;
+    }
+
+    /// 详情行数：有 IPAM 三段 + 容器一段 + 可删时一段。
+    pure function row-lines(show-ipam: bool, deletable: bool) -> int {
+        return (show-ipam ? 3 : 0) + 1 + (deletable ? 1 : 0);
+    }
+
+    pure function detail-h(lines: int) -> length {
+        return root.kv-pad * 2 + lines * root.kv-h + max(0, lines - 1) * root.kv-gap;
+    }
+
+    animate expand-prog {
+        duration: root.expanded
+            ? AnimationSettings.collapse-duration(false, root.open-detail-h)
+            : AnimationSettings.collapse-duration(true,  root.open-detail-h);
+        // 收起不能用 e-exit()：前四分之一几乎不动，观感是「点了没反应然后一冲」。
+        easing: AnimationSettings.collapse-easing();
+        enabled: AnimationSettings.enabled;
+    }
+
+    /// 点击一行：已展开则收起；全收起则直接展开；否则先收旧行、定时器到期再开新行。
+    function toggle-row(name: string, h: length) {
+        phase2.running = false;
+        if (root.open-name == name) {
+            root.closing-name = name;
+            root.open-name = "";
+            root.pending-open = "";
+            root.expanded = false;
+        } else if (root.open-name == "" && root.closing-name == "") {
+            root.open-detail-h = h;
+            root.open-name = name;
+            root.expanded = true;
+        } else {
+            if (root.open-name != "") {
+                root.closing-name = root.open-name;
+                root.open-name = "";
+                root.expanded = false;
+            }
+            // 阶段一绝不能改 open-detail-h：收起动画正按旧高度算几何。
+            root.pending-open = name;
+            root.pending-h = h;
+            phase2.running = true;
+        }
+    }
+
+    /// 删除前先把展开态收回，避免网络被删掉后留下「幽灵空白」。
+    function collapse-row() {
+        phase2.running = false;
+        root.open-name = "";
+        root.closing-name = "";
+        root.pending-open = "";
+        root.open-detail-h = 0px;
+        root.expanded = false;
+    }
+
+    phase2 := Timer {
+        interval: AnimationSettings.collapse-duration(true, root.open-detail-h) + 1ms;
+        running: false;
+        triggered => {
+            phase2.running = false;
+            if (root.pending-open != "") {
+                // 先摘掉正在收起的旧行：此时 prog 已归零，它不会再显示详情；
+                // 否则旧行会跟着新的 open-detail-h 一起长出来。
+                root.closing-name = "";
+                root.open-detail-h = root.pending-h;
+                root.open-name = root.pending-open;
+                root.pending-open = "";
+                root.expanded = true;
+            }
+        }
+    }
+
+    // 收起动画结束后清掉 closing-name：轮询自愈，不依赖定时器与动画时长严格相等。
+    cleanup := Timer {
+        interval: 32ms;
+        running: root.closing-name != "" && root.expand-prog <= 0.001;
+        triggered => { root.closing-name = ""; }
+    }
 
     background: transparent;
 
@@ -57,7 +152,8 @@ export component DockerNetworksPage inherits Rectangle {
             title: @tr("Networks");
             show-search: false;
             action-label: @tr("New network");
-            action-enabled: false;
+            // 本页主操作已实现，不能继承 DockerPageHead 默认的置灰。
+            action-enabled: true;
             refresh() => { root.refresh(); }
             action() => { root.add(); }
         }
@@ -122,37 +218,73 @@ export component DockerNetworksPage inherits Rectangle {
                 width: parent.width;
                 height: max(0px, parent.height - Theme.table-head-h - 1px);
                 content-width: parent.width;
+                // 与行高同源：都只读 expand-prog 与 open-detail-h。
                 content-height: max(self.height,
                     root.rows.length * Theme.row-h-card
-                    + (root.expanded-index >= 0 ? 32px * Theme.ui-zoom : 0px)
+                    + root.open-detail-h * root.expand-prog
                     + 8px * Theme.ui-zoom);
 
                 net-col := VerticalLayout {
                     spacing: 0px;
                     for row[i] in root.rows : Rectangle {
-                        height: Theme.row-h-card + (root.expanded-index == i ? 32px * Theme.ui-zoom : 0px);
                         width: parent.width;
-                        background: row-ta.has-hover ? Theme.state-hover : transparent;
+                        height: Theme.row-h-card
+                            + (root.is-active(row.name) ? root.open-detail-h * root.expand-prog : 0px);
+                        // 只在展开 / 收起的两行开裁剪，让详情「卷出」；其余行不开，省裁剪区。
+                        clip: root.is-active(row.name);
+
+                        // ① 整组底色：表头带（浅一档）+ 描边，随进度浮现。
+                        Rectangle {
+                            x: Theme.sp-6;
+                            y: 0px;
+                            width: parent.width - 2 * Theme.sp-6;
+                            height: parent.height - 1px;
+                            border-radius: Theme.radius-md;
+                            border-width: 1px;
+                            border-color: Theme.border-subtle;
+                            background: Theme.bg-panel-alt;
+                            opacity: root.expand-prog;
+                            visible: root.expand-prog > 0.001;
+                        }
+                        // ② 详情区：压在灰底上，四周留 1px 露出描边。
+                        Rectangle {
+                            x: Theme.sp-6 + 1px;
+                            y: Theme.row-h-card;
+                            width: parent.width - 2 * Theme.sp-6 - 2px;
+                            height: max(0px, parent.height - Theme.row-h-card - 2px);
+                            background: Theme.bg-panel;
+                            opacity: root.expand-prog;
+                            visible: root.expand-prog > 0.001;
+                        }
 
                         row-ta := TouchArea {
                             mouse-cursor: pointer;
                             clicked => {
-                                root.expanded-index = root.expanded-index == i ? -1 : i;
-                                root.toggle(row.name);
+                                root.toggle-row(row.name, root.detail-h(root.row-lines(row.show-ipam, row.deletable)));
                             }
                         }
 
                         HorizontalLayout {
+                            y: 0px;
+                            width: parent.width;
                             height: Theme.row-h-card;
                             padding-left: Theme.sp-10;
                             padding-right: Theme.sp-12;
                             spacing: Theme.sp-10;
 
                             IconText {
-                                text: root.expanded-index == i ? "\u{E5CE}" : "\u{E5CF}";
+                                text: "\u{E5CC}";
                                 font-size: 16px * Theme.ui-zoom;
                                 color: Theme.text-muted;
                                 vertical-alignment: center;
+                                transform-rotation: root.is-active(row.name) ? 90deg * root.expand-prog : 0deg;
+                                animate transform-rotation {
+                                    duration: root.expanded
+                                        ? AnimationSettings.collapse-duration(false, root.open-detail-h)
+                                        : AnimationSettings.collapse-duration(true,  root.open-detail-h);
+                                    easing: AnimationSettings.collapse-easing();
+                                    enabled: AnimationSettings.enabled;
+                                }
                             }
                             Text {
                                 text: row.name;
@@ -180,21 +312,105 @@ export component DockerNetworksPage inherits Rectangle {
                             }
                         }
 
-                        if root.expanded-index == i : Rectangle {
+                        // ③ 详情：高度取终态、由行 clip 卷出；`if` 新建的元素不会自己播入场动画。
+                        if root.is-active(row.name) : Rectangle {
                             y: Theme.row-h-card;
                             width: parent.width;
-                            height: 32px * Theme.ui-zoom;
-                            background: Theme.bg-panel;
-                            // 挡住展开区的点击，避免又折叠回去。
+                            height: root.open-detail-h;
+                            visible: root.expand-prog > 0.001;
+
+                            // 吞掉点击，避免在详情区点一下就折叠。
                             TouchArea { }
-                            Text {
-                                x: Theme.sp-10 + 18px * Theme.ui-zoom + Theme.sp-10;
-                                width: parent.width - self.x - Theme.sp-12;
-                                text: row.containers == "" ? @tr("No containers attached") : @tr("Containers") + ": " + row.containers;
-                                font-size: Theme.fs-xs;
-                                color: Theme.text-muted;
-                                vertical-alignment: center;
-                                overflow: elide;
+
+                            VerticalLayout {
+                                x: Theme.sp-16;
+                                y: root.kv-pad;
+                                width: parent.width - 2 * Theme.sp-16;
+                                height: parent.height - 2 * root.kv-pad;
+                                spacing: root.kv-gap;
+
+                                if row.show-ipam : HorizontalLayout {
+                                    height: root.kv-h;
+                                    spacing: Theme.sp-8;
+                                    Text { text: @tr("Subnet"); width: root.kv-label-w; font-size: Theme.fs-xs; color: Theme.text-muted; vertical-alignment: center; }
+                                    Text {
+                                        text: row.subnet == "" ? "--" : row.subnet;
+                                        font-size: Theme.fs-xs;
+                                        color: row.subnet == "" ? Theme.text-muted : Theme.text-primary;
+                                        vertical-alignment: center;
+                                        horizontal-stretch: 1;
+                                        overflow: elide;
+                                    }
+                                }
+                                if row.show-ipam : HorizontalLayout {
+                                    height: root.kv-h;
+                                    spacing: Theme.sp-8;
+                                    Text { text: @tr("Gateway"); width: root.kv-label-w; font-size: Theme.fs-xs; color: Theme.text-muted; vertical-alignment: center; }
+                                    Text {
+                                        text: row.gateway == "" ? "--" : row.gateway;
+                                        font-size: Theme.fs-xs;
+                                        color: row.gateway == "" ? Theme.text-muted : Theme.text-primary;
+                                        vertical-alignment: center;
+                                        horizontal-stretch: 1;
+                                        overflow: elide;
+                                    }
+                                }
+                                if row.show-ipam : HorizontalLayout {
+                                    height: root.kv-h;
+                                    spacing: Theme.sp-8;
+                                    Text { text: @tr("IPv6"); width: root.kv-label-w; font-size: Theme.fs-xs; color: Theme.text-muted; vertical-alignment: center; }
+                                    Text {
+                                        text: row.ipv6 < 0 ? "—" : (row.ipv6 == 1 ? @tr("Enabled") : @tr("Disabled"));
+                                        font-size: Theme.fs-xs;
+                                        color: row.ipv6 < 0 ? Theme.text-muted : Theme.text-primary;
+                                        vertical-alignment: center;
+                                        horizontal-stretch: 1;
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    height: root.kv-h;
+                                    spacing: Theme.sp-8;
+                                    Text { text: @tr("Containers"); width: root.kv-label-w; font-size: Theme.fs-xs; color: Theme.text-muted; vertical-alignment: center; }
+                                    Text {
+                                        text: row.containers == "" ? "--" : row.containers;
+                                        font-size: Theme.fs-xs;
+                                        color: row.containers == "" ? Theme.text-muted : Theme.text-primary;
+                                        vertical-alignment: center;
+                                        horizontal-stretch: 1;
+                                        overflow: elide;
+                                    }
+                                }
+
+                                if row.deletable : HorizontalLayout {
+                                    height: root.kv-h;
+                                    spacing: Theme.sp-8;
+                                    Text { text: @tr("Actions"); width: root.kv-label-w; font-size: Theme.fs-xs; color: Theme.text-muted; vertical-alignment: center; }
+                                    del := StateSurface {
+                                        width: max(88px * Theme.ui-zoom, del-text.preferred-width + 24px * Theme.ui-zoom);
+                                        height: 26px * Theme.ui-zoom;
+                                        radius: Theme.radius-sm;
+                                        outlined: true;
+                                        interactive: root.pending-name != row.name;
+                                        opacity: root.pending-name == row.name ? 0.55 : 1;
+                                        animate opacity {
+                                            duration: AnimationSettings.exit-state();
+                                            easing: AnimationSettings.e-exit();
+                                            enabled: AnimationSettings.enabled;
+                                        }
+                                        clicked => {
+                                            root.collapse-row();
+                                            root.remove(row.name);
+                                        }
+                                        del-text := Text {
+                                            text: @tr("Delete network");
+                                            font-size: Theme.fs-xs;
+                                            color: Theme.danger;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
                             }
                         }
 
@@ -203,6 +419,7 @@ export component DockerNetworksPage inherits Rectangle {
                             width: parent.width;
                             height: 1px;
                             background: Theme.border-subtle;
+                            visible: !root.is-active(row.name);
                         }
                     }
                 }

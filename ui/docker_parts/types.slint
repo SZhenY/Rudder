@@ -68,6 +68,15 @@ export struct DockerNetworkRow {
     count_text: string,
     /// 关联容器名，逗号拼接；为空显示「无」。
     containers: string,
+    /// `network inspect` 的 IPAM；多网段用 `, ` 拼接，空串表示无。
+    subnet: string,
+    gateway: string,
+    /// 1 = 已启用，0 = 未启用，-1 = 未知（老版本 docker 缺字段）。
+    ipv6: int,
+    /// host / null 驱动没有 IPAM，详情区不显示子网 / 网关 / IPv6。
+    show_ipam: bool,
+    /// 自建网络才可删除；内置 bridge / host / none 为 false。
+    deletable: bool,
 }
 
 /// Docker Hub 搜索结果的一行。
