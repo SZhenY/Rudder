@@ -148,7 +148,7 @@ export component DockerPage inherits Rectangle {
     callback refresh-networks();
     callback add-network();
     callback remove-network(string);
-    callback create-network(string, string, string, string, string, string, string, string, bool);
+    callback create-network(string, string, string, string, string, string, bool);
     callback dismiss-network-dialog();
     callback refresh-registry();
     callback registry-search(string);
@@ -448,8 +448,8 @@ export component DockerPage inherits Rectangle {
         creating: root.network-creating;
         error-text: root.network-create-error;
         parents: root.network-parents;
-        create(name, driver, iface, mode, subnet, gateway, range-start, range-end, ipv6) => {
-            root.create-network(name, driver, iface, mode, subnet, gateway, range-start, range-end, ipv6);
+        create(name, driver, iface, mode, subnet, gateway, ipv6) => {
+            root.create-network(name, driver, iface, mode, subnet, gateway, ipv6);
         }
         dismiss => { root.dismiss-network-dialog(); }
     }

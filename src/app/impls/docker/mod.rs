@@ -1181,8 +1181,6 @@ pub(crate) fn create_network(
     mode: &str,
     subnet: &str,
     gateway: &str,
-    range_start: &str,
-    range_end: &str,
     ipv6: bool,
 ) {
     if window.get_docker_network_creating() {
@@ -1218,47 +1216,12 @@ pub(crate) fn create_network(
         fail(t("请填写父接口", "Please enter a parent interface"));
         return;
     }
-    // 起止必须成对；范围要能合成一个完整网段，且落在子网内。
-    let has_start = !range_start.trim().is_empty();
-    let has_end = !range_end.trim().is_empty();
-    if has_start != has_end {
-        fail(t(
-            "请同时填写起始与结束 IP",
-            "Please enter both the start and end IP",
-        ));
-        return;
-    }
     if !gateway.trim().is_empty() && subnet.trim().is_empty() {
         fail(t(
             "填写网关前请先填写子网",
             "A gateway requires a subnet",
         ));
         return;
-    }
-    if has_start {
-        if subnet.trim().is_empty() {
-            fail(t(
-                "IP 范围需要同时填写子网",
-                "An IP range requires a subnet",
-            ));
-            return;
-        }
-        if command::ipv4_range_to_cidr(range_start, range_end).is_err() {
-            fail(t(
-                "起始与结束 IP 必须构成一个完整网段（如 .0–.255 对应 /24）",
-                "The start and end IP must form one complete subnet block (e.g. .0–.255 = /24)",
-            ));
-            return;
-        }
-        if !command::subnet_contains(subnet, range_start)
-            || !command::subnet_contains(subnet, range_end)
-        {
-            fail(t(
-                "IP 范围必须位于子网内",
-                "The IP range must be inside the subnet",
-            ));
-            return;
-        }
     }
     // IPv6 网关交给 docker 判定。
     if !gateway.trim().is_empty()
@@ -1280,12 +1243,10 @@ pub(crate) fn create_network(
         mode,
         subnet,
         gateway,
-        range_start,
-        range_end,
         ipv6,
         &elev,
     ) else {
-        fail(t("参数不合法，请检查子网、网关与 IP 范围", "Invalid arguments — check the subnet, gateway and IP range"));
+        fail(t("参数不合法，请检查子网与网关", "Invalid arguments — check the subnet and gateway"));
         return;
     };
     let Some(tab_id) = HUB.with(|hub| hub.borrow().hosts.get(key).map(|h| h.tab_id.clone())) else {

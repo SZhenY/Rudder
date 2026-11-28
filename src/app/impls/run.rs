@@ -366,7 +366,7 @@ pub fn run() -> Result<()> {
         let create_network_runtime = ctx.runtime.clone();
         let create_network_handles = handles.clone();
         window.on_docker_create_network(
-            move |name, driver, iface, mode, subnet, gateway, range_start, range_end, ipv6| {
+            move |name, driver, iface, mode, subnet, gateway, ipv6| {
                 if let Some(w) = create_network_weak.upgrade() {
                     let key = w.get_docker_active_host().to_string();
                     super::docker::create_network(
@@ -380,8 +380,6 @@ pub fn run() -> Result<()> {
                         mode.as_str(),
                         subnet.as_str(),
                         gateway.as_str(),
-                        range_start.as_str(),
-                        range_end.as_str(),
                         ipv6,
                     );
                 }

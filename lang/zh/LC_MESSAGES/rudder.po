@@ -1234,3 +1234,29 @@ msgstr "IP 范围需要同时填写子网"
 
 msgid "Subnet, gateway and IP range can be left empty."
 msgstr "子网、网关与 IP 范围可留空。"
+
+# Docker 网络分配池（起始 IP + 池前缀）
+
+msgid "Pool prefix"
+msgstr "池前缀"
+
+msgid "Pool"
+msgstr "分配池"
+
+msgid "An IP pool requires a subnet"
+msgstr "IP 池需要同时填写子网"
+
+msgid "The pool prefix must be ≥ the subnet prefix"
+msgstr "池前缀不能小于子网前缀"
+
+msgid "The start IP must be aligned to the pool size"
+msgstr "起始 IP 必须按池大小对齐（如 /25 只能从 .0 或 .128 开始）"
+
+msgid "The pool must be inside the subnet"
+msgstr "IP 池必须位于子网内"
+
+msgid "Fill in both the start IP and the pool prefix"
+msgstr "请同时填写起始 IP 与池前缀"
+
+msgid "Subnet, gateway and IP pool can be left empty."
+msgstr "子网、网关与 IP 池可留空。"

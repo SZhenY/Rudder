@@ -379,7 +379,7 @@ export component AppWindow inherits Window {
     callback docker-refresh-networks();
     callback docker-add-network();
     callback docker-remove-network(string);
-    callback docker-create-network(string, string, string, string, string, string, string, string, bool);
+    callback docker-create-network(string, string, string, string, string, string, bool);
     callback docker-dismiss-network-dialog();
     callback docker-refresh-registry();
     callback docker-registry-search(string);
@@ -1689,8 +1689,8 @@ export component AppWindow inherits Window {
                     refresh-networks() => { root.docker-refresh-networks(); }
                     add-network() => { root.docker-add-network(); }
                     remove-network(name) => { root.docker-remove-network(name); }
-                    create-network(name, driver, iface, mode, subnet, gateway, range-start, range-end, ipv6) => {
-                        root.docker-create-network(name, driver, iface, mode, subnet, gateway, range-start, range-end, ipv6);
+                    create-network(name, driver, iface, mode, subnet, gateway, ipv6) => {
+                        root.docker-create-network(name, driver, iface, mode, subnet, gateway, ipv6);
                     }
                     dismiss-network-dialog() => { root.docker-dismiss-network-dialog(); }
                     refresh-registry() => { root.docker-refresh-registry(); }

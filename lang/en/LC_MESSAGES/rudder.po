@@ -1212,3 +1212,29 @@ msgstr "An IP range requires a subnet"
 
 msgid "Subnet, gateway and IP range can be left empty."
 msgstr "Subnet, gateway and IP range can be left empty."
+
+# Docker 网络分配池（起始 IP + 池前缀）
+
+msgid "Pool prefix"
+msgstr "Pool prefix"
+
+msgid "Pool"
+msgstr "Pool"
+
+msgid "An IP pool requires a subnet"
+msgstr "An IP pool requires a subnet"
+
+msgid "The pool prefix must be ≥ the subnet prefix"
+msgstr "The pool prefix must be ≥ the subnet prefix"
+
+msgid "The start IP must be aligned to the pool size"
+msgstr "The start IP must be aligned to the pool size"
+
+msgid "The pool must be inside the subnet"
+msgstr "The pool must be inside the subnet"
+
+msgid "Fill in both the start IP and the pool prefix"
+msgstr "Fill in both the start IP and the pool prefix"
+
+msgid "Subnet, gateway and IP pool can be left empty."
+msgstr "Subnet, gateway and IP pool can be left empty."

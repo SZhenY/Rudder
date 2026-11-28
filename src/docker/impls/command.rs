@@ -233,8 +233,6 @@ pub(crate) fn network_create(
     mode: &str,
     subnet: &str,
     gateway: &str,
-    range_start: &str,
-    range_end: &str,
     ipv6: bool,
     elev: &Elevation,
 ) -> Result<String, ()> {
@@ -253,19 +251,6 @@ pub(crate) fn network_create(
             return Err(());
         }
         cmd.push_str(&format!(" --gateway {gateway}"));
-    }
-    if !range_start.trim().is_empty() || !range_end.trim().is_empty() {
-        // docker 要求 --ip-range 必须与 --subnet 同时出现，且只收 CIDR。
-        if subnet.trim().is_empty() {
-            return Err(());
-        }
-        let cidr = ipv4_range_to_cidr(range_start, range_end)?;
-        let net = cidr.split_once('/').map_or("", |(addr, _)| addr);
-        // 池是连续块，两端都在子网内即整块在内。
-        if !subnet_contains(subnet, net) || !subnet_contains(subnet, range_end) {
-            return Err(());
-        }
-        cmd.push_str(&format!(" --ip-range {cidr}"));
     }
     if ipv6 {
         cmd.push_str(" --ipv6");
@@ -296,26 +281,6 @@ pub(crate) fn network_create(
 /// 远端网卡列表：新增网络的「父接口」下拉候选。只用 `ls`，不依赖 iproute2。
 pub(crate) fn host_netifs(elev: &Elevation) -> String {
     wrap(elev, "ls -1 /sys/class/net")
-}
-
-/// 「起始 IP + 结束 IP」合成 `--ip-range` 需要的 CIDR。
-///
-/// Docker 的 IP 池只接受 CIDR，且必须恰好是一个按块大小对齐的 2 的幂块
-/// （`.0`–`.255` → `/24`）。随便给两个地址 docker 会拒绝或按整段分配。
-pub(crate) fn ipv4_range_to_cidr(start: &str, end: &str) -> Result<String, ()> {
-    let start: std::net::Ipv4Addr = start.trim().parse().map_err(|_| ())?;
-    let end: std::net::Ipv4Addr = end.trim().parse().map_err(|_| ())?;
-    let (s, e) = (u32::from(start), u32::from(end));
-    if e < s {
-        return Err(());
-    }
-    // u64：0.0.0.0–255.255.255.255 时 count = 2^32，u32 会溢出。
-    let count = u64::from(e - s) + 1;
-    if !count.is_power_of_two() || u64::from(s) % count != 0 {
-        return Err(());
-    }
-    let prefix = 32 - count.trailing_zeros() as u8;
-    Ok(format!("{}/{}", std::net::Ipv4Addr::from(s), prefix))
 }
 
 /// 严格 IPv4 CIDR：必须是网络地址、前缀 1–32；含 `:` 的仍走宽松校验（保留 IPv6 能力）。
@@ -782,8 +747,6 @@ mod tests {
             "",
             "172.18.0.0/16",
             "172.18.0.1",
-            "",
-            "",
             false,
             &elev,
         )
@@ -792,27 +755,16 @@ mod tests {
             "docker network create --driver bridge --subnet 172.18.0.0/16 --gateway 172.18.0.1 -- mynet"
         ));
         assert!(!cmd.contains("--ipv6"));
+        // 分配池固定为整个子网，不再下发 --ip-range。
+        assert!(!cmd.contains("--ip-range"));
 
-        // 起止 IP 合成 CIDR：.0–.255 → /24，.128–.255 → /25。
-        let cmd = network_create(
-            "pool", "bridge", "", "", "10.0.0.0/24", "", "10.0.0.0", "10.0.0.255", false, &elev,
-        )
-        .unwrap();
-        assert!(cmd.contains("--ip-range 10.0.0.0/24"));
-
-        let cmd = network_create(
-            "half", "bridge", "", "", "10.0.0.0/24", "", "10.0.0.128", "10.0.0.255", false, &elev,
-        )
-        .unwrap();
-        assert!(cmd.contains("--ip-range 10.0.0.128/25"));
-
-        let cmd = network_create("mac", "macvlan", "eth0.50", "", "", "", "", "", true, &elev).unwrap();
+        let cmd = network_create("mac", "macvlan", "eth0.50", "", "", "", true, &elev).unwrap();
         assert!(cmd.contains("-o parent=eth0.50"));
         assert!(cmd.contains("--ipv6"));
         assert!(!cmd.contains("ipvlan_mode"));
 
         let cmd = network_create(
-            "ipnet", "ipvlan", "eth0", "l3", "10.0.0.0/24", "", "", "", false, &elev,
+            "ipnet", "ipvlan", "eth0", "l3", "10.0.0.0/24", "", false, &elev,
         )
         .unwrap();
         assert!(cmd.contains("-o parent=eth0"));
@@ -820,47 +772,21 @@ mod tests {
         assert!(cmd.ends_with("-- ipnet"));
 
         // 驱动与附加参数不匹配时直接拒绝，避免拼出 docker 不认识的参数。
-        assert!(network_create("b", "bridge", "eth0", "", "", "", "", "", false, &elev).is_err());
-        assert!(network_create("b", "bridge", "", "l2", "", "", "", "", false, &elev).is_err());
-        assert!(network_create("m", "macvlan", "eth0", "l2", "", "", "", "", false, &elev).is_err());
-        // 非法驱动 / 名称 / 网卡 / 子网 / 起止不成网段 / 范围在子网外 / 网关在子网外。
-        assert!(network_create("x", "host", "", "", "", "", "", "", false, &elev).is_err());
-        assert!(network_create("a", "bridge", "", "", "", "", "", "", false, &elev).is_err());
-        assert!(network_create("m", "macvlan", "eth 0", "", "", "", "", "", false, &elev).is_err());
-        assert!(network_create("m", "bridge", "", "", "10.0.0.0", "", "", "", false, &elev).is_err());
-        assert!(network_create("m", "bridge", "", "", "10.0.0.5/24", "", "", "", false, &elev).is_err());
-        assert!(network_create("m", "bridge", "", "", "", "", "10.0.0.0", "10.0.0.255", false, &elev).is_err());
-        assert!(network_create("m", "bridge", "", "", "10.0.0.0/24", "", "10.0.0.1", "10.0.0.254", false, &elev).is_err());
-        assert!(network_create("m", "bridge", "", "", "10.0.0.0/24", "", "", "10.0.0.255", false, &elev).is_err());
-        assert!(network_create("m", "bridge", "", "", "10.0.0.0/24", "", "10.0.1.0", "10.0.1.255", false, &elev).is_err());
-        assert!(network_create("m", "bridge", "", "", "10.0.0.0/24", "10.0.1.1", "", "", false, &elev).is_err());
+        assert!(network_create("b", "bridge", "eth0", "", "", "", false, &elev).is_err());
+        assert!(network_create("b", "bridge", "", "l2", "", "", false, &elev).is_err());
+        assert!(network_create("m", "macvlan", "eth0", "l2", "", "", false, &elev).is_err());
+        // 非法驱动 / 名称 / 网卡 / 子网（缺前缀、主机位非 0）/ 网关在子网外。
+        assert!(network_create("x", "host", "", "", "", "", false, &elev).is_err());
+        assert!(network_create("a", "bridge", "", "", "", "", false, &elev).is_err());
+        assert!(network_create("m", "macvlan", "eth 0", "", "", "", false, &elev).is_err());
+        assert!(network_create("m", "bridge", "", "", "10.0.0.0", "", false, &elev).is_err());
+        assert!(network_create("m", "bridge", "", "", "10.0.0.5/24", "", false, &elev).is_err());
+        assert!(network_create("m", "bridge", "", "", "10.0.0.0/24", "10.0.1.1", false, &elev).is_err());
 
         // su 档整段被单引号包住，名称里的字符不会破坏外层。
         let su = Elevation::su("root");
-        let cmd = network_create("my-net", "bridge", "", "", "", "", "", "", false, &su).unwrap();
+        let cmd = network_create("my-net", "bridge", "", "", "", "", false, &su).unwrap();
         assert!(cmd.contains("su - root -c '") && cmd.contains("docker network create"));
-    }
-
-    #[test]
-    fn ipv4_range_maps_to_aligned_cidr() {
-        assert_eq!(ipv4_range_to_cidr("192.168.1.0", "192.168.1.255").unwrap(), "192.168.1.0/24");
-        assert_eq!(ipv4_range_to_cidr("192.168.1.128", "192.168.1.255").unwrap(), "192.168.1.128/25");
-        assert_eq!(ipv4_range_to_cidr("192.168.1.0", "192.168.1.127").unwrap(), "192.168.1.0/25");
-        assert_eq!(ipv4_range_to_cidr("10.0.0.0", "10.0.255.255").unwrap(), "10.0.0.0/16");
-        assert_eq!(ipv4_range_to_cidr("10.0.0.0", "10.0.0.63").unwrap(), "10.0.0.0/26");
-        assert_eq!(ipv4_range_to_cidr("10.0.0.1", "10.0.0.1").unwrap(), "10.0.0.1/32");
-        // 全 0 到全 1：count = 2^32，只有 u64 不溢出。
-        assert_eq!(ipv4_range_to_cidr("0.0.0.0", "255.255.255.255").unwrap(), "0.0.0.0/0");
-        // 前后空格被 trim。
-        assert_eq!(ipv4_range_to_cidr(" 10.0.0.0 ", "10.0.0.255 ").unwrap(), "10.0.0.0/24");
-
-        // 起 > 止 / 段数不是 2 的幂 / 未对齐 / 带斜杠 / 空串。
-        assert!(ipv4_range_to_cidr("10.0.0.255", "10.0.0.0").is_err());
-        assert!(ipv4_range_to_cidr("10.0.0.1", "10.0.0.254").is_err());
-        assert!(ipv4_range_to_cidr("10.0.0.100", "10.0.0.227").is_err());
-        assert!(ipv4_range_to_cidr("10.0.0.64", "10.0.0.128").is_err());
-        assert!(ipv4_range_to_cidr("10.0.0.0/24", "10.0.0.255").is_err());
-        assert!(ipv4_range_to_cidr("", "").is_err());
     }
 
     #[test]

@@ -3,10 +3,11 @@
 //! 字段按参考图排版，但按 Docker 语义映射：
 //! - 「网络连接」→ 父接口（`--opt parent=`），候选来自远端 `/sys/class/net`；
 //! - 「运行模式」只对 ipvlan 提供（`-o ipvlan_mode=l2|l3`），macvlan 没有这个参数；
-//! - 子网 / 网关 / IP 范围留空即由 Docker 自动分配。
+//! - 子网 / 网关留空即由 Docker 自动分配（分配池固定为整个子网）。
 //!
-//! 所有 IP 字段都是四段输入（`Ipv4Field`）；IP 范围由「起始 / 结束」两个地址给出，
-//! 必须构成一个对齐的完整网段（`--ip-range` 只收 CIDR，真正的合成在 Rust 侧）。
+//! 两个 IP 字段都是四段输入（`Ipv4Field`）：子网为「四段 + /前缀」，网关为四段。
+//! 不再提供「起止 IP / 池前缀」——Docker 的 `--ip-range` 只接受 CIDR，任意起止
+//! 区间无法表达；要缩小分配范围，直接把子网定小（如用 /25）即可。
 //!
 //! 只有名称是必填；macvlan / ipvlan 还必须选父接口（否则 docker 必然报错）。
 //!
@@ -121,8 +122,6 @@ export component DockerNetworkDialog inherits Rectangle {
         string /* mode */,
         string /* subnet */,
         string /* gateway */,
-        string /* range-start */,
-        string /* range-end */,
         bool /* ipv6 */
     );
     callback dismiss();
@@ -144,6 +143,10 @@ export component DockerNetworkDialog inherits Rectangle {
     private property <length> grab-y;
     private property <length> base-x;
     private property <length> base-y;
+    // IP 行两列之间的间隔：沿用原来 space-evenly 的等分值（卡片内容宽 - 两框）/ 3。
+    // 整组左对齐其它行，所以左侧不再留这份空白。
+    private property <length> ip-gap:
+        max(0px, (600px * Theme.ui-zoom - 2 * Theme.sp-20 - 2 * 200px * Theme.ui-zoom) / 3);
     private property <length> slack-x: max(0px, (root.width - card.width) / 2);
     private property <length> slack-y: max(0px, (root.height - card.height) / 2);
 
@@ -320,13 +323,11 @@ export component DockerNetworkDialog inherits Rectangle {
             }
 
             HorizontalLayout {
-                // 左外边距 / 中间间隔 / 右外边距自动等分，四框在卡片内 2×2 居中。
-                alignment: space-evenly;
-                spacing: Theme.sp-12;
+                // 整组与其它元素左对齐；两列之间保持原来的等分间隔。
+                alignment: start;
+                spacing: root.ip-gap;
 
                 subnet-f := Ipv4Field {
-                    // 四框等宽 200px、在卡片内 2×2 等距居中；
-                    // 每段约 30px（子网，含 /前缀）或 40px（其余），够放 3 位数。
                     min-width: 200px * Theme.ui-zoom;
                     preferred-width: 200px * Theme.ui-zoom;
                     max-width: 200px * Theme.ui-zoom;
@@ -341,26 +342,6 @@ export component DockerNetworkDialog inherits Rectangle {
                     max-width: 200px * Theme.ui-zoom;
                     label: @tr("Gateway");
                     octet-hints: ["172", "18", "0", "1"];
-                }
-            }
-
-            HorizontalLayout {
-                alignment: space-evenly;
-                spacing: Theme.sp-12;
-
-                start-f := Ipv4Field {
-                    min-width: 200px * Theme.ui-zoom;
-                    preferred-width: 200px * Theme.ui-zoom;
-                    max-width: 200px * Theme.ui-zoom;
-                    label: @tr("Start IP");
-                    octet-hints: ["172", "18", "0", "0"];
-                }
-                end-f := Ipv4Field {
-                    min-width: 200px * Theme.ui-zoom;
-                    preferred-width: 200px * Theme.ui-zoom;
-                    max-width: 200px * Theme.ui-zoom;
-                    label: @tr("End IP");
-                    octet-hints: ["172", "18", "0", "255"];
                 }
             }
 
@@ -409,12 +390,12 @@ export component DockerNetworkDialog inherits Rectangle {
                         root.create(
                             root.draft-name,
                             root.draft-driver,
-                            root.draft-parent,
-                            root.draft-mode,
+                            // 只有 macvlan / ipvlan 才下发父接口，其它驱动带上是非法参数。
+                            root.needs-parent ? root.draft-parent : "",
+                            // 只有 ipvlan 有运行模式；bridge / macvlan 带上会被 docker 拒绝。
+                            root.needs-mode ? root.draft-mode : "",
                             subnet-f.value,
                             gateway-f.value,
-                            start-f.value,
-                            end-f.value,
                             root.draft-ipv6
                         );
                     }
@@ -438,13 +419,8 @@ export component DockerNetworkDialog inherits Rectangle {
 
     /// 跨字段规则：按优先级返回第一条；文案与 Rust 侧 `create_network` 逐字一致。
     pure function net-problem() -> string {
-        if (!start-f.empty && start-f.valid && end-f.valid) {
-            if (start-f.address > end-f.address) {
-                return @tr("The start IP must not be greater than the end IP");
-            }
-            if (!IpRules.is-block(start-f.address, end-f.address)) {
-                return @tr("The start and end must form one complete subnet block (e.g. .0–.255)");
-            }
+        if (!gateway-f.empty && subnet-f.empty) {
+            return @tr("A gateway requires a subnet");
         }
         if (!subnet-f.empty && subnet-f.valid && !IpRules.aligned(subnet-f.address, subnet-f.prefix)) {
             return @tr("The subnet must be a network address");
@@ -453,33 +429,19 @@ export component DockerNetworkDialog inherits Rectangle {
             && !IpRules.inside(subnet-f.address, subnet-f.prefix, gateway-f.address)) {
             return @tr("The gateway must be inside the subnet");
         }
-        if (!subnet-f.empty && subnet-f.valid && !start-f.empty && start-f.valid && end-f.valid
-            && (!IpRules.inside(subnet-f.address, subnet-f.prefix, start-f.address)
-                || !IpRules.inside(subnet-f.address, subnet-f.prefix, end-f.address))) {
-            return @tr("The IP range must be inside the subnet");
-        }
-        if ((!start-f.empty || !end-f.empty) && subnet-f.empty) {
-            return @tr("An IP range requires a subnet");
-        }
         return "";
     }
 
     private property <string> cross-problem: root.net-problem();
-    /// 起止只填了一个：不算错，但按钮不可点，提示用灰字。
-    private property <bool> ranges-paired: start-f.empty == end-f.empty;
-    private property <string> pair-hint: root.ranges-paired
-        ? "" : @tr("Fill in both the start and end IP");
-    private property <string> line-text: root.cross-problem != "" ? root.cross-problem
-        : (root.pair-hint != "" ? root.pair-hint
-           : @tr("Subnet, gateway and IP range can be left empty."));
+    private property <string> line-text: root.cross-problem != ""
+        ? root.cross-problem
+        : @tr("Subnet and gateway can be left empty.");
 
     // 每个字段要么留空要么完整合法：半填状态不允许提交（否则会被当成留空丢掉）。
     private property <bool> fields-ok: subnet-f.valid && gateway-f.valid
-        && start-f.valid && end-f.valid
         && !(root.draft-name != "" && root.name-len < 2) && !root.name-invalid;
 
     private property <bool> can-create: root.fields-ok
-        && root.ranges-paired
         && root.cross-problem == ""
         && root.draft-name != ""
         && (!root.needs-parent || root.draft-parent != "")

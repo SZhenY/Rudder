@@ -65,20 +65,37 @@ component OctetInput inherits Rectangle {
     in property <int> max-len: 3;
     /// 满长度自动 `advance`；前缀段关掉，避免输到 2 位就乱跳。
     in property <bool> advance-on-full: true;
+    /// 只有最后一段（且字段带 /前缀）才吞掉 "/" 并跳到前缀框。
+    in property <bool> allow-slash: false;
+    /// 外部请求聚焦：值变化即把焦点拿过来（用于 "/" 跳到前缀框）。
+    in property <int> focus-token: 0;
 
     callback advance();
     callback retreat();
     callback edited();
     callback focus-changed(bool);
+    callback slash();
 
     out property <bool> has-focus: input.has-focus;
 
     private property <string> prev;
     private property <bool> last-focus: false;
+    /// 刚被上一段自动跳段进来：此时再敲 "." 不应再跳一格（否则会空出一段）。
+    private property <bool> auto-entered: false;
 
     public function grab() {
         input.focus();
         input.set-selection-offsets(input.text.character-count, input.text.character-count);
+    }
+
+    public function mark-auto-entered() {
+        root.auto-entered = true;
+    }
+
+    changed focus-token => {
+        if (root.focus-token > 0) {
+            root.grab();
+        }
     }
 
     background: transparent;
@@ -109,6 +126,7 @@ component OctetInput inherits Rectangle {
         single-line: true;
 
         edited => {
+            root.auto-entered = false;
             if (input.preedit-text == "") {
                 if (root.value.character-count > root.max-len) {
                     // 超长只能整串回退：字符串没有截取能力。
@@ -124,14 +142,33 @@ component OctetInput inherits Rectangle {
         }
 
         key-pressed(e) => {
-            // 手敲 "." 直接跳段，不留字符。
+            // 手敲 "." 跳段；但如果是刚自动跳段进来的空段，说明这一段是新的，
+            // 再跳就会空出一段 —— 吞掉这次输入。
             if (e.text == ".") {
+                if (root.value == "" && root.auto-entered) {
+                    root.auto-entered = false;
+                    return accept;
+                }
                 root.advance();
+                return accept;
+            }
+            // 最后一段："/" 直接跳到前缀框（子网的 CIDR 前缀）。
+            if (e.text == "/" && root.allow-slash) {
+                root.slash();
                 return accept;
             }
             // 空段退格回到上一段（`Key.Backspace` 与 `Key.Escape` 同一套比较方式）。
             if (e.text == Key.Backspace && root.value == "") {
                 root.retreat();
+                return accept;
+            }
+            // 左右方向键在段首 / 段尾时跨段，其余交给 TextInput 正常移动光标。
+            if (e.text == Key.LeftArrow && input.cursor-position-byte-offset <= 0) {
+                root.retreat();
+                return accept;
+            }
+            if (e.text == Key.RightArrow && input.cursor-position-byte-offset >= root.value.character-count) {
+                root.advance();
                 return accept;
             }
             return reject;
@@ -203,6 +240,8 @@ export component Ipv4Field inherits VerticalLayout {
     private property <string> o4: "";
     private property <string> pfx: "";
     private property <bool> pfx-focus: false;
+    /// seg4 敲 "/" 时自增，前缀段监听它并取焦点。
+    private property <int> pfx-focus-token: 0;
 
     private property <bool> any: root.o1 != "" || root.o2 != "" || root.o3 != ""
         || root.o4 != "" || (root.show-prefix && root.pfx != "");
@@ -280,7 +319,7 @@ export component Ipv4Field inherits VerticalLayout {
                 placeholder: root.octet-hints[0];
                 value <=> root.o1;
                 edited => { root.edited(); }
-                advance => { seg2.grab(); }
+                advance => { seg2.mark-auto-entered(); seg2.grab(); }
                 retreat => { }
             }
             Text { text: "."; color: Theme.text-muted; font-size: Theme.fs-md; vertical-alignment: center; }
@@ -289,7 +328,7 @@ export component Ipv4Field inherits VerticalLayout {
                 placeholder: root.octet-hints[1];
                 value <=> root.o2;
                 edited => { root.edited(); }
-                advance => { seg3.grab(); }
+                advance => { seg3.mark-auto-entered(); seg3.grab(); }
                 retreat => { seg1.grab(); }
             }
             Text { text: "."; color: Theme.text-muted; font-size: Theme.fs-md; vertical-alignment: center; }
@@ -298,7 +337,7 @@ export component Ipv4Field inherits VerticalLayout {
                 placeholder: root.octet-hints[2];
                 value <=> root.o3;
                 edited => { root.edited(); }
-                advance => { seg4.grab(); }
+                advance => { seg4.mark-auto-entered(); seg4.grab(); }
                 retreat => { seg2.grab(); }
             }
             Text { text: "."; color: Theme.text-muted; font-size: Theme.fs-md; vertical-alignment: center; }
@@ -308,6 +347,9 @@ export component Ipv4Field inherits VerticalLayout {
                 value <=> root.o4;
                 edited => { root.edited(); }
                 retreat => { seg3.grab(); }
+                // 子网：敲 "/" 跳到前缀框
+                allow-slash: root.show-prefix;
+                slash => { root.pfx-focus-token = root.pfx-focus-token + 1; }
             }
 
             if root.show-prefix : Text {
@@ -324,6 +366,9 @@ export component Ipv4Field inherits VerticalLayout {
                 value <=> root.pfx;
                 edited => { root.edited(); }
                 focus-changed(on) => { root.pfx-focus = on; }
+                // 由 seg4 的 "/" 触发聚焦；空段退格回到 seg4
+                focus-token: root.pfx-focus-token;
+                retreat => { seg4.grab(); }
             }
         }
     }
