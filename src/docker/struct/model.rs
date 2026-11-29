@@ -84,6 +84,18 @@ impl ComposeProjectInfo {
     }
 }
 
+/// `docker compose ps --format json` 的一行（一个服务容器）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ComposeServiceInfo {
+    pub(crate) name: String,
+    pub(crate) service: String,
+    /// `running` / `exited` / `created` …
+    pub(crate) state: String,
+    pub(crate) image: String,
+    /// `0.0.0.0:8080->80/tcp`，多段逗号分隔；无映射时为空。
+    pub(crate) ports: String,
+}
+
 /// `docker network ls` 的一行；IPAM 细节来自 `network inspect`（见 `NetworkIpam`）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DockerNetworkInfo {
@@ -144,6 +156,8 @@ pub(crate) struct DockerContainerInfo {
     pub(crate) created: String,
     /// `com.docker.compose.project` 标签；非 compose 容器为 `None`。
     pub(crate) compose_project: Option<String>,
+    /// `com.docker.compose.service` 标签（compose 里的服务名）。
+    pub(crate) compose_service: Option<String>,
 }
 
 /// 主机键：`user@host`。同一键的多个 SSH 会话共用一份 Docker 缓存。

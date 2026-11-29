@@ -1,31 +1,82 @@
-//! Compose 项目管理：只读列表（第一批），启停 / 新增 / 删除按钮置灰。
+//! Compose 项目管理：列表 + 行内启停 / 操作菜单。
 //!
 //! 排版：`16 | 图标 36 | 12 | 名称 + meta | 12 | 操作 60 | 12`。容器数由 Rust
 //! 按 compose 项目标签统计（含已停止），不再依赖 `docker compose ls` 的 `Status`。
 //!
 //! 骨架在任何状态下尺寸恒定：页头 / 分隔线 / 卡片 / 分隔线 / 统计条，加载与空态
 //! 的提示画在卡片内部（见 list_card.slint），切页不会整页重排。
+//!
+//! 交互：单击选中（高亮），双击打开详情，右侧电源 /「…」为独立按钮。
+//!
+//! 行内菜单必须用顶层 `PopupWindow`：`ListView` 会裁剪行内子元素，普通叠加层
+//! 会被切掉（同 `sftp_panel/file_list.slint` 的做法）。
 
-import { Theme } from "../theme.slint";
+import { Theme, AnimationSettings } from "../theme.slint";
 import { IconText } from "../components/text.slint";
 import { StateSurface } from "../components/interactive.slint";
 import { ListView } from "std-widgets.slint";
-import { ActionIcon, DockerTip } from "common.slint";
+import { DockerTip } from "common.slint";
 import { DockerPageHead } from "page_head.slint";
 import { DockerListCard, DockerListFooter } from "list_card.slint";
 import { DockerIconTile, DockerMeta, DockerStatus } from "list_parts.slint";
 import { DockerComposeRow } from "types.slint";
 
+/// 右键 / 更多菜单的一行。
+component ComposeMenuItem inherits Rectangle {
+    in property <string> label;
+    in property <bool> danger: false;
+    callback clicked();
+
+    height: 26px * Theme.ui-scale;
+    border-radius: Theme.radius-sm;
+    background: ta.has-hover ? Theme.state-hover : transparent;
+    animate background {
+        duration: ta.has-hover ? AnimationSettings.enter-state() : AnimationSettings.exit-state();
+        easing: ta.has-hover ? AnimationSettings.e-enter() : AnimationSettings.e-exit();
+        enabled: AnimationSettings.enabled;
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    Text {
+        x: 10px * Theme.ui-scale;
+        width: max(1px, parent.width - 20px * Theme.ui-scale);
+        height: parent.height;
+        text: root.label;
+        overflow: elide;
+        color: root.danger ? Theme.danger : Theme.text-primary;
+        font-size: Theme.fs-sm;
+        vertical-alignment: center;
+    }
+}
+
 export component DockerComposePage inherits Rectangle {
     in property <[DockerComposeRow]> rows;
     in property <string> status: "idle";
     in property <string> error-text;
+    /// 正在处理的项目名：整行半透明并禁用点击。
+    in property <string> pending;
     in-out property <string> filter-text;
 
     callback filter-changed(string);
     callback refresh();
     callback add();
-    callback action(string);
+    /// 0 启动 / 1 停止 / 2 重启。
+    callback action(string, int);
+    callback logs(string);
+    callback detail(string);
+    callback remove(string);
+
+    /// 单击选中的项目（只做高亮，不打开详情）。
+    private property <string> selected-name;
+    // 菜单状态：目标项目与点击位置（相对本组件）。
+    private property <string> menu-name;
+    private property <length> menu-x;
+    private property <length> menu-y;
+    private property <length> menu-w: 132px * Theme.ui-scale;
 
     background: transparent;
 
@@ -41,7 +92,7 @@ export component DockerComposePage inherits Rectangle {
             search-text: root.filter-text;
             search-placeholder: @tr("Search projects");
             action-label: @tr("New project");
-            action-enabled: false;
+            action-enabled: true;
             search-edited(text) => { root.filter-text = text; root.filter-changed(text); }
             refresh() => { root.refresh(); }
             action() => { root.add(); }
@@ -99,8 +150,17 @@ export component DockerComposePage inherits Rectangle {
                 for row in root.rows : Rectangle {
                     width: 100%;
                     height: Theme.row-h-card;
-                    background: row-ta.has-hover ? Theme.state-hover : transparent;
-                    row-ta := TouchArea { mouse-cursor: pointer; }
+                    opacity: row.name == root.pending ? 0.45 : 1;
+                    // 选中优先于 hover；与容器页同一套选中色。
+                    background: row.name == root.selected-name ? Theme.state-selected
+                        : (row-ta.has-hover ? Theme.state-hover : transparent);
+                    // 单击只选中，双击才打开详情；按钮声明在后，仍然在上层。
+                    row-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        enabled: row.name != root.pending;
+                        clicked => { root.selected-name = row.name; }
+                        double-clicked => { root.detail(row.name); }
+                    }
 
                     HorizontalLayout {
                         padding-left: Theme.sp-16;
@@ -152,8 +212,67 @@ export component DockerComposePage inherits Rectangle {
                             width: 60px * Theme.ui-zoom;
                             height: 28px * Theme.ui-zoom;
                             spacing: 4px * Theme.ui-zoom;
-                            ActionIcon { width: 28px * Theme.ui-zoom; height: 28px * Theme.ui-zoom; glyph-size: 16px * Theme.ui-zoom; glyph: "\u{E8AC}"; tip: @tr("Start / stop (later release)"); enabled: false; }
-                            ActionIcon { width: 28px * Theme.ui-zoom; height: 28px * Theme.ui-zoom; glyph-size: 16px * Theme.ui-zoom; glyph: "\u{E5D4}"; tip: @tr("More actions (later release)"); enabled: false; }
+
+                            // 电源：运行中可停止，其余可启动。
+                            power := Rectangle {
+                                width: 28px * Theme.ui-zoom;
+                                height: 28px * Theme.ui-zoom;
+                                border-radius: Theme.radius-sm;
+                                background: power-ta.has-hover ? Theme.state-hover : transparent;
+                                animate background {
+                                    duration: power-ta.has-hover ? AnimationSettings.enter-state() : AnimationSettings.exit-state();
+                                    easing: power-ta.has-hover ? AnimationSettings.e-enter() : AnimationSettings.e-exit();
+                                    enabled: AnimationSettings.enabled;
+                                }
+                                IconText {
+                                    text: row.running ? "\u{E047}" : "\u{E037}";
+                                    font-size: 16px * Theme.ui-zoom;
+                                    color: row.running ? Theme.text-secondary : Theme.success;
+                                    centered: true;
+                                }
+                                power-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    enabled: row.name != root.pending;
+                                    clicked => { root.action(row.name, row.running ? 1 : 0); }
+                                }
+                            }
+
+                            // 更多：菜单坐标在按下时按行位置算出来。
+                            more := Rectangle {
+                                width: 28px * Theme.ui-zoom;
+                                height: 28px * Theme.ui-zoom;
+                                border-radius: Theme.radius-sm;
+                                background: more-ta.has-hover ? Theme.state-hover : transparent;
+                                animate background {
+                                    duration: more-ta.has-hover ? AnimationSettings.enter-state() : AnimationSettings.exit-state();
+                                    easing: more-ta.has-hover ? AnimationSettings.e-enter() : AnimationSettings.e-exit();
+                                    enabled: AnimationSettings.enabled;
+                                }
+                                IconText {
+                                    text: "\u{E5D4}";
+                                    font-size: 16px * Theme.ui-zoom;
+                                    color: Theme.text-secondary;
+                                    centered: true;
+                                }
+                                more-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    enabled: row.name != root.pending;
+                                    pointer-event(ev) => {
+                                        if (ev.kind == PointerEventKind.down) {
+                                            root.menu-name = row.name;
+                                            root.menu-x = min(
+                                                self.absolute-position.x + self.mouse-x - root.absolute-position.x,
+                                                max(0px, root.width - root.menu-w - Theme.sp-8),
+                                            );
+                                            root.menu-y = min(
+                                                self.absolute-position.y + self.mouse-y - root.absolute-position.y,
+                                                max(0px, root.height - (4 * 26px * Theme.ui-scale + 11px * Theme.ui-scale)),
+                                            );
+                                            compose-menu.show();
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -171,6 +290,43 @@ export component DockerComposePage inherits Rectangle {
 
         DockerListFooter {
             label: @tr("Total") + " " + root.rows.length + " " + @tr("items");
+        }
+    }
+
+    // 顶层菜单：不放进 for 循环，避免每个行各建一个弹层。
+    compose-menu := PopupWindow {
+        x: root.menu-x;
+        y: root.menu-y;
+        width: root.menu-w;
+        height: 4 * 26px * Theme.ui-scale + 3px * Theme.ui-scale + Theme.sp-8;
+        Rectangle {
+            background: Theme.bg-panel-solid;
+            border-radius: Theme.radius-sm;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            drop-shadow-blur: Theme.shadow-popup-blur;
+            drop-shadow-color: Theme.shadow-popup-color;
+            VerticalLayout {
+                padding: Theme.sp-4;
+                spacing: 1px;
+                ComposeMenuItem {
+                    label: @tr("Restart");
+                    clicked => { compose-menu.close(); root.action(root.menu-name, 2); }
+                }
+                ComposeMenuItem {
+                    label: @tr("Logs");
+                    clicked => { compose-menu.close(); root.logs(root.menu-name); }
+                }
+                ComposeMenuItem {
+                    label: @tr("Details");
+                    clicked => { compose-menu.close(); root.detail(root.menu-name); }
+                }
+                ComposeMenuItem {
+                    label: @tr("Delete project");
+                    danger: true;
+                    clicked => { compose-menu.close(); root.remove(root.menu-name); }
+                }
+            }
         }
     }
 

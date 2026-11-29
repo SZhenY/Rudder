@@ -60,6 +60,16 @@ export struct DockerComposeRow {
     config: string,
 }
 
+/// compose 详情里的一个服务容器。
+export struct DockerComposeServiceRow {
+    name: string,
+    service: string,
+    state: string,
+    running: bool,
+    image: string,
+    ports: string,
+}
+
 /// 网络列表的一行。
 export struct DockerNetworkRow {
     name: string,

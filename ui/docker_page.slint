@@ -11,7 +11,7 @@ import { IconText } from "components/text.slint";
 import { StateSurface } from "components/interactive.slint";
 import {
     DockerHostTab, DockerContainer,
-    DockerImage, DockerComposeRow, DockerNetworkRow, RegistryRepoRow,
+    DockerImage, DockerComposeRow, DockerComposeServiceRow, DockerNetworkRow, RegistryRepoRow,
 } from "docker_parts/types.slint";
 import { DockerHostTabs } from "docker_parts/host_tabs.slint";
 import { DockerSideNav } from "docker_parts/side_nav.slint";
@@ -24,10 +24,13 @@ import { DockerRegistryPage } from "docker_parts/registry_page.slint";
 import { DockerHostWelcome } from "docker_parts/host_welcome.slint";
 import { DockerCredentialsDialog } from "docker_parts/credentials.slint";
 import { DockerNetworkDialog } from "docker_parts/network_dialog.slint";
+import { DockerComposeDialog } from "docker_parts/compose_dialog.slint";
+import { DockerComposeDetail } from "docker_parts/compose_detail.slint";
 import { ConfirmDialog } from "confirm_dialog.slint";
 import { SessionInfo } from "welcome_rows.slint";
 
 // `app.slint` 仍从本文件取类型，保持原有 import 不变。
+export { DockerComposeServiceRow }
 export {
     DockerHostTab, DockerContainer, DockerOverviewStats,
     DockerImage, DockerComposeRow, DockerNetworkRow, RegistryRepoRow,
@@ -60,6 +63,25 @@ export component DockerPage inherits Rectangle {
     in property <[DockerComposeRow]> compose-list;
     in property <string> compose-status: "idle";
     in property <string> compose-error;
+    /// 正在处理的项目名（整行半透明）。
+    in property <string> compose-pending;
+    /// 新建项目弹窗状态（全部由 Rust 驱动）。
+    in property <bool> compose-dialog-open: false;
+    in property <bool> compose-creating: false;
+    in property <string> compose-create-error;
+    in property <string> compose-file-path;
+    /// 详情弹窗。
+    in property <bool> compose-detail-open: false;
+    in property <string> compose-detail-title;
+    in property <string> compose-detail-meta;
+    in property <bool> compose-detail-running: false;
+    in property <string> compose-detail-file-path;
+    in property <string> compose-detail-file;
+    in property <bool> compose-detail-file-loading: false;
+    in property <string> compose-detail-file-error;
+    in property <bool> compose-detail-loading: false;
+    in property <string> compose-detail-error;
+    in property <[DockerComposeServiceRow]> compose-detail-services;
 
     in property <[DockerNetworkRow]> network-list;
     in property <string> network-status: "idle";
@@ -145,6 +167,21 @@ export component DockerPage inherits Rectangle {
     callback image-filter-changed(string);
     callback refresh-images();
     callback refresh-compose();
+    callback compose-action(string /* project */, int /* 0=start 1=stop 2=restart 3=remove */);
+    callback compose-logs(string);
+    callback compose-detail(string);
+    callback close-compose-detail();
+    callback open-compose-dialog();
+    callback dismiss-compose-dialog();
+    callback compose-pick-file();
+    callback create-compose(
+        string /* name */,
+        string /* dir */,
+        string /* source */,
+        string /* file */,
+        string /* yaml */,
+        bool /* start */
+    );
     callback refresh-networks();
     callback add-network();
     callback remove-network(string);
@@ -175,6 +212,8 @@ export component DockerPage inherits Rectangle {
     callback dismiss-credentials();
 
     private property <string> confirm-remove-id;
+    /// 待确认删除的 compose 项目（空 = 不显示确认框）。
+    private property <string> confirm-remove-compose;
     /// 待确认删除的网络名（空 = 不显示确认框）。
     private property <string> network-confirm;
     property <bool> on-welcome: root.active-host == "";
@@ -302,10 +341,14 @@ export component DockerPage inherits Rectangle {
                     rows: root.compose-list;
                     status: root.compose-status;
                     error-text: root.compose-error;
+                    pending: root.compose-pending;
                     filter-changed(text) => { root.compose-filter-changed(text); }
                     refresh() => { root.refresh-compose(); }
-                    add() => {}
-                    action(id) => {}
+                    add() => { root.open-compose-dialog(); }
+                    action(name, kind) => { root.compose-action(name, kind); }
+                    logs(name) => { root.compose-logs(name); }
+                    detail(name) => { root.compose-detail(name); }
+                    remove(name) => { root.confirm-remove-compose = name; }
                 }
                 DockerImagesPage {
                     x: 0px;
@@ -452,6 +495,54 @@ export component DockerPage inherits Rectangle {
             root.create-network(name, driver, iface, mode, subnet, gateway, ipv6);
         }
         dismiss => { root.dismiss-network-dialog(); }
+    }
+
+    // --- 删除 compose 项目确认 -----------------------------------------
+    ConfirmDialog {
+        is-open: root.confirm-remove-compose != "";
+        title: @tr("Delete project?");
+        message: @tr("This stops and removes the containers and networks of this project and deletes its docker-compose.yml. Volumes are kept.");
+        detail: root.confirm-remove-compose;
+        confirm-label: @tr("Delete project");
+        confirm => {
+            root.compose-action(root.confirm-remove-compose, 3);
+            root.confirm-remove-compose = "";
+        }
+        cancel => { root.confirm-remove-compose = ""; }
+    }
+
+    // --- 新建 compose 项目弹窗 -----------------------------------------
+    if root.compose-dialog-open : DockerComposeDialog {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        // 外层 `if` 已控制挂载；组件内 `visible` 还读这个属性，漏传就整窗不可见。
+        open: true;
+        creating: root.compose-creating;
+        error-text: root.compose-create-error;
+        file-path: root.compose-file-path;
+        create(name, dir, source, file, yaml, start) => {
+            root.create-compose(name, dir, source, file, yaml, start);
+        }
+        pick-file() => { root.compose-pick-file(); }
+        dismiss() => { root.dismiss-compose-dialog(); }
+    }
+
+    // --- compose 详情弹窗 ----------------------------------------------
+    DockerComposeDetail {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        open: root.compose-detail-open;
+        title: root.compose-detail-title;
+        meta: root.compose-detail-meta;
+        running: root.compose-detail-running;
+        file-path: root.compose-detail-file-path;
+        file-text: root.compose-detail-file;
+        file-loading: root.compose-detail-file-loading;
+        file-error: root.compose-detail-file-error;
+        loading: root.compose-detail-loading;
+        error-text: root.compose-detail-error;
+        services: root.compose-detail-services;
+        close() => { root.close-compose-detail(); }
+        action(kind) => { root.compose-action(root.compose-detail-title, kind); }
+        logs(name) => { root.compose-logs(name); }
     }
 
     // --- 删除容器确认（整页模态：覆盖标签栏与二级导航）------------------

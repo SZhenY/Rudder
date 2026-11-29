@@ -35,6 +35,8 @@ pub enum SessionCommand {
         password: Option<crate::config::Secret>,
         timeout: std::time::Duration,
         max_output_bytes: usize,
+        /// 可选增量输出：给了就边读边发，构建日志这类长输出才能实时显示。
+        stream: Option<tokio::sync::mpsc::UnboundedSender<Vec<u8>>>,
         reply: tokio::sync::oneshot::Sender<ExecResult>,
     },
     /// Gracefully disconnect and drop the session.
@@ -433,6 +435,30 @@ impl SessionHandle {
             password: None,
             timeout,
             max_output_bytes,
+            stream: None,
+            reply,
+        });
+        rx
+    }
+
+    /// 带增量输出的 exec：读到的每一块原始字节都会即时发到 `stream`。
+    ///
+    /// 构建 / 拉镜像这类长输出用它，窗口能边跑边显示；`oneshot` 仍是最终结果。
+    pub fn exec_streaming(
+        &self,
+        command: String,
+        password: Option<crate::config::Secret>,
+        timeout: std::time::Duration,
+        max_output_bytes: usize,
+        stream: tokio::sync::mpsc::UnboundedSender<Vec<u8>>,
+    ) -> tokio::sync::oneshot::Receiver<ExecResult> {
+        let (reply, rx) = tokio::sync::oneshot::channel();
+        let _ = self.commands.send(SessionCommand::Exec {
+            command,
+            password,
+            timeout,
+            max_output_bytes,
+            stream: Some(stream),
             reply,
         });
         rx
@@ -454,6 +480,7 @@ impl SessionHandle {
             password: Some(password),
             timeout,
             max_output_bytes,
+            stream: None,
             reply,
         });
         rx

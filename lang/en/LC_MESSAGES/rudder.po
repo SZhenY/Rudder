@@ -1238,3 +1238,65 @@ msgstr "Fill in both the start IP and the pool prefix"
 
 msgid "Subnet, gateway and IP pool can be left empty."
 msgstr "Subnet, gateway and IP pool can be left empty."
+
+# Docker Compose 页（列表操作 + 新建项目弹窗 + 详情）
+
+msgid "Details"
+msgstr "Details"
+
+msgid "Delete project"
+msgstr "Delete project"
+
+msgid "Delete project?"
+msgstr "Delete project?"
+
+msgid "Project name"
+msgstr "Project name"
+
+msgid "Source"
+msgstr "Source"
+
+msgid "Upload docker-compose.yml"
+msgstr "Upload docker-compose.yml"
+
+msgid "Create docker-compose.yml"
+msgstr "Create docker-compose.yml"
+
+msgid "No file selected"
+msgstr "No file selected"
+
+msgid "Select file"
+msgstr "Select file"
+
+msgid "Start after creation"
+msgstr "Start after creation"
+
+msgid "Service"
+msgstr "Service"
+
+msgid "State"
+msgstr "State"
+
+msgid "No containers in this project"
+msgstr "No containers in this project"
+
+msgid "Only .yml / .yaml, up to 1MB"
+msgstr "Only .yml / .yaml, up to 1MB"
+
+msgid "e.g. myapp"
+msgstr "e.g. myapp"
+
+msgid "e.g. /opt/myapp"
+msgstr "e.g. /opt/myapp"
+
+msgid "The file is written to <path>/docker-compose.yml; an existing file is overwritten"
+msgstr "The file is written to <path>/docker-compose.yml; an existing file is overwritten"
+
+msgid "Lowercase letters, digits, \"-\" and \"_\" only"
+msgstr "Lowercase letters, digits, \"-\" and \"_\" only"
+
+msgid "This stops and removes the containers and networks of this project and deletes its docker-compose.yml. Volumes are kept."
+msgstr "This stops and removes the containers and networks of this project and deletes its docker-compose.yml. Volumes are kept."
+
+msgid "Compose file"
+msgstr "Compose file"

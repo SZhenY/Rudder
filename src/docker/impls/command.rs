@@ -139,6 +139,263 @@ pub(crate) fn compose_ls(all: bool, elev: &Elevation) -> String {
     wrap(elev, &format!("docker compose ls{all} --format json"))
 }
 
+/// Compose 项目名白名单：小写字母 / 数字打头，仅含小写字母、数字、`-`、`_`，1–63 位。
+///
+/// 同时挡住 `-f`、`--project-directory` 这类会被当成参数的值。
+pub(crate) fn checked_compose_name(name: &str) -> Result<&str, ()> {
+    let name = name.trim();
+    if name.is_empty() || name.len() > 63 {
+        return Err(());
+    }
+    let first = name.as_bytes()[0];
+    if !first.is_ascii_lowercase() && !first.is_ascii_digit() {
+        return Err(());
+    }
+    if !name
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
+    {
+        return Err(());
+    }
+    Ok(name)
+}
+
+/// 读远端 compose 文件内容（详情页展示用）。
+///
+/// 只接受绝对路径；`cat` 的参数用单引号包裹，路径里的空格与 shell 元字符不会生效。
+pub(crate) fn compose_read_file(path: &str, elev: &Elevation) -> Result<String, ()> {
+    let path = path.trim();
+    if path.is_empty()
+        || !path.starts_with('/')
+        || path.len() > 512
+        || path.contains('\n')
+        || path.contains('\r')
+        || path.contains('\'')
+    {
+        return Err(());
+    }
+    Ok(wrap(elev, &format!("cat {}", shell_single_quote(path))))
+}
+
+/// 项目级子命令。全部带上 `-f` / `--project-directory`：
+/// compose v2 的 `start|stop|restart|logs|ps|down` 都会先加载项目配置，只给 `-p`
+/// 在「当前目录没有 compose 文件」时会直接报 `no configuration file provided`。
+pub(crate) fn compose_start(
+    name: &str,
+    config_files: &str,
+    elev: &Elevation,
+) -> Result<String, ()> {
+    compose_project_cmd(name, config_files, "start", elev)
+}
+
+pub(crate) fn compose_stop(
+    name: &str,
+    config_files: &str,
+    elev: &Elevation,
+) -> Result<String, ()> {
+    // 与容器 `stop -t 5` 一致：默认 10 秒太长，列表看起来像卡住。
+    compose_project_cmd(name, config_files, "stop -t 5", elev)
+}
+
+pub(crate) fn compose_restart(
+    name: &str,
+    config_files: &str,
+    elev: &Elevation,
+) -> Result<String, ()> {
+    compose_project_cmd(name, config_files, "restart -t 5", elev)
+}
+
+/// `down` 不带 `--volumes`：默认保留数据卷，避免误删业务数据。
+pub(crate) fn compose_down(
+    name: &str,
+    config_files: &str,
+    elev: &Elevation,
+) -> Result<String, ()> {
+    compose_project_cmd(name, config_files, "down", elev)
+}
+
+pub(crate) fn compose_logs(
+    name: &str,
+    config_files: &str,
+    tail: usize,
+    elev: &Elevation,
+) -> Result<String, ()> {
+    let tail = tail.clamp(1, 5000);
+    compose_project_cmd(name, config_files, &format!("logs --tail {tail} --no-color"), elev)
+}
+
+pub(crate) fn compose_ps(
+    name: &str,
+    config_files: &str,
+    elev: &Elevation,
+) -> Result<String, ()> {
+    compose_project_cmd(name, config_files, "ps --format json", elev)
+}
+
+/// `docker compose -p NAME [--project-directory D] [-f F]… <sub>`。
+///
+/// `config_files` 由 `compose ls` 给出，多文件时逗号分隔，逐个转成 `-f`；第一个
+/// 文件的父目录作为项目目录 —— 远端 home 不存在时 shell 的 cwd 落在 `/`，不显式
+/// 指定的话 compose 会按 `/` 解析相对路径（build context、bind mount）。
+fn compose_project_cmd(
+    name: &str,
+    config_files: &str,
+    sub: &str,
+    elev: &Elevation,
+) -> Result<String, ()> {
+    let name = checked_compose_name(name)?;
+    let mut args = String::new();
+    let mut count = 0;
+    let mut first_dir: Option<&str> = None;
+    for file in config_files.split(',') {
+        let file = file.trim();
+        if file.is_empty() {
+            continue;
+        }
+        if file.len() > 512 || file.contains('\n') || file.contains('\r') {
+            return Err(());
+        }
+        if first_dir.is_none() {
+            first_dir = file.rsplit_once('/').map(|(dir, _)| dir);
+        }
+        // 路径可能有空格，整段单引号包住；su 档外层会再转义一次。
+        args.push_str(&format!(" -f {}", shell_single_quote(file)));
+        count += 1;
+        if count > 8 {
+            return Err(());
+        }
+    }
+    let dir = match first_dir.filter(|dir| !dir.is_empty()) {
+        Some(dir) => format!(" --project-directory {}", shell_single_quote(dir)),
+        None => String::new(),
+    };
+    Ok(wrap(
+        elev,
+        &format!("docker compose -p {name}{dir}{args} {sub}"),
+    ))
+}
+
+/// `up -d`：从未启动过的项目只有 `up` 能拉起，`start` 会报 no containers。
+pub(crate) fn compose_up(name: &str, config_files: &str, elev: &Elevation) -> Result<String, ()> {
+    compose_project_cmd(name, config_files, "up -d", elev)
+}
+
+/// 删除项目的 compose 配置文件（`down` 之后调用）。
+///
+/// 只删 `compose ls` 给出的文件，不动目录本身 —— 同目录里可能还有用户数据。
+pub(crate) fn compose_remove_files(config_files: &str, elev: &Elevation) -> Result<String, ()> {
+    let mut args = String::new();
+    let mut count = 0;
+    for file in config_files.split(',') {
+        let file = file.trim();
+        if file.is_empty() {
+            continue;
+        }
+        if !file.starts_with('/')
+            || file.len() > 512
+            || file.contains('\n')
+            || file.contains('\r')
+            || file.contains('\'')
+        {
+            return Err(());
+        }
+        args.push_str(&format!(" {}", shell_single_quote(file)));
+        count += 1;
+        if count > 8 {
+            return Err(());
+        }
+    }
+    if count == 0 {
+        return Err(());
+    }
+    Ok(wrap(elev, &format!("rm -f{args}")))
+}
+
+/// compose 文件大小上限（1MB）。
+pub(crate) const COMPOSE_FILE_MAX_BYTES: usize = 1024 * 1024;
+/// 单条 heredoc 的正文上限。Linux 单个 argv 上限 128KB，留足余量。
+const COMPOSE_CHUNK_BYTES: usize = 32 * 1024;
+
+fn checked_remote_dir(dir: &str) -> Result<&str, ()> {
+    let dir = dir.trim().trim_end_matches('/');
+    if dir.is_empty() || !dir.starts_with('/') || dir.len() > 512 {
+        return Err(());
+    }
+    if !dir
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-'))
+    {
+        return Err(());
+    }
+    Ok(dir)
+}
+
+/// 生成「写 docker-compose.yml」的命令序列：清理 → 建目录 → 分块追加 → 原子替换。
+///
+/// 每条都是**单命令**，两个原因：
+/// 1. `sudo env … mkdir -p X && cat > X/f` 里只有 `mkdir` 提权，`cat` / `mv` 仍是
+///    普通用户 —— 目录属 root 时会写失败。拆开后每条各自提权。
+/// 2. 1MB 正文塞进一条 `sh -c` 会超出 Linux 单参数 128KB 上限（E2BIG），按块追加。
+pub(crate) fn compose_write_commands(
+    dir: &str,
+    content: &str,
+    elev: &Elevation,
+) -> Result<Vec<String>, ()> {
+    let dir = checked_remote_dir(dir)?;
+    let content = content.replace("\r\n", "\n");
+    let content = content.trim_end_matches('\n');
+    if content.trim().is_empty() || content.len() > COMPOSE_FILE_MAX_BYTES {
+        return Err(());
+    }
+    let chunks = chunk_lines(content, COMPOSE_CHUNK_BYTES).ok_or(())?;
+    let tmp = format!("{dir}/.docker-compose.yml.rudder-tmp");
+    let file = format!("{dir}/docker-compose.yml");
+
+    let mut cmds = vec![
+        // 先清掉上次失败留下的半截临时文件。
+        wrap(elev, &format!("rm -f {tmp}")),
+        wrap(elev, &format!("mkdir -p {dir}")),
+    ];
+    for chunk in chunks {
+        // 正文里出现分隔符会提前结束 heredoc：换后缀直到不冲突。
+        let mut delim = String::from("RUDDER_EOF");
+        let mut attempt = 0;
+        while chunk.lines().any(|line| line.trim() == delim) {
+            attempt += 1;
+            if attempt > 8 {
+                return Err(());
+            }
+            delim = format!("RUDDER_EOF_{attempt}");
+        }
+        cmds.push(wrap(
+            elev,
+            &format!("cat >> {tmp} <<'{delim}'\n{chunk}\n{delim}"),
+        ));
+    }
+    cmds.push(wrap(elev, &format!("mv -f {tmp} {file}")));
+    Ok(cmds)
+}
+
+/// 按行切块，保证任何块都不超过 `limit`。单行自身超限时返回 `None`：
+/// 硬切会在行中间插换行，等于改坏 YAML，宁可直接拒绝。
+fn chunk_lines(content: &str, limit: usize) -> Option<Vec<String>> {
+    let mut chunks = Vec::new();
+    let mut current = String::new();
+    for line in content.split_inclusive('\n') {
+        if line.len() > limit {
+            return None;
+        }
+        if !current.is_empty() && current.len() + line.len() > limit {
+            chunks.push(std::mem::take(&mut current));
+        }
+        current.push_str(line);
+    }
+    if !current.is_empty() {
+        chunks.push(current);
+    }
+    Some(chunks)
+}
+
 /// 本地镜像列表。
 pub(crate) fn images(elev: &Elevation) -> String {
     wrap(elev, "docker images --format '{{json .}}'")
@@ -598,6 +855,103 @@ mod tests {
         assert!(cmd.starts_with(PATH_PREFIX));
         assert!(cmd.contains("docker ps --all --format '{{json .}}'"));
         assert!(ps(false, &direct()).contains("docker ps --format"));
+    }
+
+    #[test]
+    fn compose_actions_run_under_the_project_name() {
+        let elev = direct();
+        let files = "/opt/web/docker-compose.yml";
+        // 项目级命令都带 `-f` 与 `--project-directory`：只给 `-p` 时 compose v2 会
+        // 因为「当前目录没有配置文件」直接报错。
+        let start = compose_start("web", files, &elev).unwrap();
+        assert!(start.contains("--project-directory '/opt/web'"));
+        assert!(start.contains("-f '/opt/web/docker-compose.yml'"));
+        assert!(start.ends_with("docker compose -p web --project-directory '/opt/web' -f '/opt/web/docker-compose.yml' start"));
+        assert!(compose_stop("web", files, &elev).unwrap().ends_with(" stop -t 5"));
+        assert!(compose_restart("web", files, &elev).unwrap().ends_with(" restart -t 5"));
+        // 默认不删卷。
+        let down = compose_down("web", files, &elev).unwrap();
+        assert!(down.ends_with(" down"));
+        assert!(!down.contains("--volumes"));
+        assert!(compose_logs("web", files, 200, &elev)
+            .unwrap()
+            .ends_with(" logs --tail 200 --no-color"));
+        assert!(compose_ps("web", files, &elev)
+            .unwrap()
+            .ends_with(" ps --format json"));
+
+        // 多文件配置逐个 `-f`；路径带空格时整段单引号。
+        let up = compose_up("web", "/opt/a/docker-compose.yml,/opt/b c/compose.yaml", &elev).unwrap();
+        // 显式项目目录取第一个配置文件的父目录，避免 cwd 落在 `/`。
+        assert!(up.contains("--project-directory '/opt/a'"));
+        assert!(up.contains("-f '/opt/a/docker-compose.yml' -f '/opt/b c/compose.yaml' up -d"));
+        assert!(compose_up("web", "", &elev).unwrap().ends_with("docker compose -p web up -d"));
+
+        // 名称与路径白名单。
+        assert!(compose_start("Web", files, &elev).is_err());
+        assert!(compose_start("-rf", files, &elev).is_err());
+        assert!(compose_start("", files, &elev).is_err());
+        assert!(compose_up("web", "/opt/a\nb.yml", &elev).is_err());
+        assert!(compose_start("ok", files, &Elevation::su("root"))
+            .unwrap()
+            .starts_with("LC_ALL=C su -"));
+
+        // 删除项目后清配置文件：只删列出的文件，不动目录。
+        let rm = compose_remove_files("/opt/web/docker-compose.yml,/opt/web/override.yml", &elev)
+            .unwrap();
+        assert!(rm.contains("rm -f '/opt/web/docker-compose.yml' '/opt/web/override.yml'"));
+        assert!(compose_remove_files("", &elev).is_err());
+        assert!(compose_remove_files("relative.yml", &elev).is_err());
+
+        // 写文件：每条都是单命令（rm / mkdir / cat / mv），sudo 才会各自提权。
+        let cmds = compose_write_commands(
+            "/opt/web",
+            "services://n  app://n    image: nginx:alpine\n",
+            &elev,
+        )
+        .unwrap();
+        assert_eq!(cmds.len(), 4);
+        assert!(cmds[0].ends_with("rm -f /opt/web/.docker-compose.yml.rudder-tmp"));
+        assert!(cmds[1].ends_with("mkdir -p /opt/web"));
+        assert!(cmds[2].contains("cat >> /opt/web/.docker-compose.yml.rudder-tmp <<'RUDDER_EOF'"));
+        assert!(cmds[2].contains("image: nginx:alpine"));
+        assert!(cmds[3].ends_with(
+            "mv -f /opt/web/.docker-compose.yml.rudder-tmp /opt/web/docker-compose.yml"
+        ));
+        assert!(cmds.iter().all(|c| !c.contains(" && ")));
+
+        // 1MB 上限：超限拒绝；800KB 自动分块（单块 <=32KB，绕开 argv 128KB 限制）。
+        assert!(compose_write_commands("/opt/web", &"a: b\n".repeat(300_000), &elev).is_err());
+        let cmds = compose_write_commands("/opt/web", &"a: b\n".repeat(160_000), &elev).unwrap();
+        assert!(cmds.len() > 20);
+        assert!(cmds.iter().all(|c| c.len() < 40 * 1024));
+
+        // 正文含独占一行的分隔符时换后缀；行内含分隔符不算冲突。
+        let cmds = compose_write_commands("/opt/web", "a: b\nRUDDER_EOF\nc: d\n", &elev).unwrap();
+        assert!(cmds.iter().any(|c| c.contains("<<'RUDDER_EOF_1'")));
+        let cmds = compose_write_commands("/opt/web", "a: RUDDER_EOF\n", &elev).unwrap();
+        assert!(cmds.iter().any(|c| c.contains("<<'RUDDER_EOF'")));
+
+        // 空内容 / 相对路径 / 非法字符 / 超长单行（硬切会改坏 YAML，直接拒绝）。
+        assert!(compose_write_commands("/opt/web", "   ", &elev).is_err());
+        assert!(compose_write_commands("opt/web", "a: b", &elev).is_err());
+        assert!(compose_write_commands("/opt/we b", "a: b", &elev).is_err());
+        assert!(compose_write_commands(
+            "/opt/web",
+            &format!("a: {}\n", "x".repeat(40_000)),
+            &elev
+        )
+        .is_err());
+
+        // 读配置文件：绝对路径 + 单引号包裹；相对路径 / 换行 / 引号一律拒绝。
+        let cmd = compose_read_file("/opt/web/docker-compose.yml", &elev).unwrap();
+        assert!(cmd.ends_with("cat '/opt/web/docker-compose.yml'"));
+        assert!(compose_read_file("/opt/a b/compose.yaml", &elev)
+            .unwrap()
+            .contains("cat '/opt/a b/compose.yaml'"));
+        assert!(compose_read_file("docker-compose.yml", &elev).is_err());
+        assert!(compose_read_file("/opt/a\nb.yml", &elev).is_err());
+        assert!(compose_read_file("/opt/a'b.yml", &elev).is_err());
     }
 
     #[test]

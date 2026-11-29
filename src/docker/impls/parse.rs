@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use serde::Deserialize;
 
 use crate::docker::model::{
-    ComposeProjectInfo, ContainerState, DockerContainerInfo, DockerImageInfo, DockerNetworkInfo,
-    NetworkIpam, RegistryRepo,
+    ComposeProjectInfo, ComposeServiceInfo, ContainerState, DockerContainerInfo, DockerImageInfo,
+    DockerNetworkInfo, NetworkIpam, RegistryRepo,
 };
 
 /// `docker ps --format '{{json .}}'` 的一行。
@@ -57,6 +57,7 @@ pub(crate) fn parse_ps(stdout: &str) -> ParseResult {
                     ports: mapped_ports(&row.ports),
                     created: row.created,
                     compose_project: compose_project(&row.labels),
+                    compose_service: compose_service(&row.labels),
                 });
             }
             Err(_) => bad_lines += 1,
@@ -178,14 +179,85 @@ fn compose_rows(raw: Vec<ComposeRow>) -> Vec<ComposeProjectInfo> {
         .collect()
 }
 
-/// `docker ps` 的 `Labels` 里取 compose 项目名。
-fn compose_project(labels: &str) -> Option<String> {
+#[derive(Deserialize)]
+struct ComposeServiceRow {
+    #[serde(rename = "Name", alias = "Names", default)]
+    name: String,
+    #[serde(rename = "Service", default)]
+    service: String,
+    #[serde(rename = "State", default)]
+    state: String,
+    #[serde(rename = "Image", default)]
+    image: String,
+    #[serde(rename = "Ports", default)]
+    ports: String,
+}
+
+/// `docker compose ps --format json`：老版本逐行输出对象，新版本整体是一个数组，两种都收。
+pub(crate) fn parse_compose_ps(stdout: &str) -> Parsed<ComposeServiceInfo> {
+    let trimmed = stdout.trim();
+    if trimmed.is_empty() || trimmed == "null" {
+        return Parsed {
+            rows: Vec::new(),
+            bad_lines: 0,
+        };
+    }
+    let mut bad_lines = 0;
+    let raw = if let Ok(list) = serde_json::from_str::<Vec<ComposeServiceRow>>(trimmed) {
+        list
+    } else {
+        let mut rows = Vec::new();
+        for line in trimmed.lines() {
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            match serde_json::from_str::<ComposeServiceRow>(line) {
+                Ok(row) => rows.push(row),
+                Err(_) => bad_lines += 1,
+            }
+        }
+        rows
+    };
+    let rows = raw
+        .into_iter()
+        .filter_map(|row| {
+            let name = if row.name.trim().is_empty() {
+                row.service.clone()
+            } else {
+                row.name.clone()
+            };
+            if name.trim().is_empty() {
+                return None;
+            }
+            Some(ComposeServiceInfo {
+                name,
+                service: row.service,
+                state: row.state,
+                image: row.image,
+                ports: row.ports,
+            })
+        })
+        .collect();
+    Parsed { rows, bad_lines }
+}
+
+/// `docker ps` 的 `Labels`（`k=v,k=v`）里取某个键的值；空值视为未设置。
+fn label_value(labels: &str, wanted: &str) -> Option<String> {
     labels.split(',').find_map(|pair| {
         let (key, value) = pair.split_once('=')?;
         let value = value.trim();
-        (key.trim() == "com.docker.compose.project" && !value.is_empty())
-            .then(|| value.to_string())
+        (key.trim() == wanted && !value.is_empty()).then(|| value.to_string())
     })
+}
+
+/// compose 项目名 / 服务名：详情页按项目过滤容器时用，与列表的容器数同源。
+fn compose_project(labels: &str) -> Option<String> {
+    label_value(labels, "com.docker.compose.project")
+}
+
+fn compose_service(labels: &str) -> Option<String> {
+    label_value(labels, "com.docker.compose.service")
 }
 
 #[derive(Deserialize)]
@@ -587,6 +659,36 @@ mod tests {
         assert!(parse_compose_ls("null").rows.is_empty());
         assert!(parse_compose_ls("").rows.is_empty());
         assert_eq!(parse_compose_ls("not-json").bad_lines, 1);
+    }
+
+    #[test]
+    fn parses_compose_ps_both_shapes() {
+        // compose v2 新版本：整体数组。
+        let out = parse_compose_ps(
+            r#"[{"Name":"web-app-1","Service":"app","State":"running","Image":"nginx:alpine","Ports":"0.0.0.0:8080->80/tcp"},
+                {"Name":"web-db-1","Service":"db","State":"exited","Image":"postgres:16","Ports":""}]"#,
+        );
+        assert_eq!(out.rows.len(), 2);
+        assert_eq!(out.bad_lines, 0);
+        assert_eq!(out.rows[0].service, "app");
+        assert_eq!(out.rows[1].state, "exited");
+        assert!(out.rows[1].ports.is_empty());
+
+        // 老版本：逐行对象，坏行只计数。
+        let out = parse_compose_ps(concat!(
+            r#"{"Name":"a-1","Service":"a","State":"running"}"#,
+            "\noops\n",
+            r#"{"Name":"b-1","Service":"b","State":"created"}"#
+        ));
+        assert_eq!(out.rows.len(), 2);
+        assert_eq!(out.bad_lines, 1);
+
+        // 缺 Name 时退回 Service；两者都空则丢弃。
+        let out = parse_compose_ps(r#"{"Service":"only-svc"}"#);
+        assert_eq!(out.rows[0].name, "only-svc");
+        assert!(parse_compose_ps(r#"{"Image":"x"}"#).rows.is_empty());
+        assert!(parse_compose_ps("[]").rows.is_empty());
+        assert!(parse_compose_ps("").rows.is_empty());
     }
 
     #[test]

@@ -23,7 +23,7 @@ import { SftpEntry, SftpTreeNode, TunnelInfo } from "overview_panel.slint";
 import { ProcWindow, ProcRow } from "proc_window.slint";
 import {
     DockerPage, DockerContainer, DockerHostTab,
-    DockerImage, DockerComposeRow, DockerNetworkRow, RegistryRepoRow,
+    DockerImage, DockerComposeRow, DockerComposeServiceRow, DockerNetworkRow, RegistryRepoRow,
 } from "docker_page.slint";
 import { OutputRuleItem, WslProfileInfo, AccentPreset, McpIface, McpClientRow, McpConsentRow, McpCloseRow, McpGrantRow, AuditRow } from "settings/types.slint";
 // 设置窗口是**独立 root 窗口**，由 Rust 侧 `SettingsWindow::new()` 创建 —— 与
@@ -318,6 +318,22 @@ export component AppWindow inherits Window {
     in property <[DockerComposeRow]> docker-compose-list;
     in property <string> docker-compose-status: "idle";
     in property <string> docker-compose-error;
+    in property <string> docker-compose-pending;
+    in property <bool> docker-compose-dialog-open: false;
+    in property <bool> docker-compose-creating: false;
+    in property <string> docker-compose-create-error;
+    in property <string> docker-compose-file-path;
+    in property <bool> docker-compose-detail-open: false;
+    in property <string> docker-compose-detail-title;
+    in property <string> docker-compose-detail-meta;
+    in property <bool> docker-compose-detail-running: false;
+    in property <string> docker-compose-detail-file-path;
+    in property <string> docker-compose-detail-file;
+    in property <bool> docker-compose-detail-file-loading: false;
+    in property <string> docker-compose-detail-file-error;
+    in property <bool> docker-compose-detail-loading: false;
+    in property <string> docker-compose-detail-error;
+    in property <[DockerComposeServiceRow]> docker-compose-detail-services;
     in property <[DockerNetworkRow]> docker-network-list;
     in property <string> docker-network-status: "idle";
     in property <string> docker-network-error;
@@ -376,6 +392,21 @@ export component AppWindow inherits Window {
     callback docker-image-filter-changed(string);
     callback docker-refresh-images();
     callback docker-refresh-compose();
+    callback docker-compose-action(string /* project */, int /* action */);
+    callback docker-compose-logs(string /* project */);
+    callback docker-compose-detail(string /* project */);
+    callback docker-compose-close-detail();
+    callback docker-compose-open-dialog();
+    callback docker-compose-dismiss-dialog();
+    callback docker-compose-pick-file();
+    callback docker-compose-create(
+        string /* name */,
+        string /* dir */,
+        string /* source: upload | create */,
+        string /* local file */,
+        string /* yaml */,
+        bool /* start after creation */
+    );
     callback docker-refresh-networks();
     callback docker-add-network();
     callback docker-remove-network(string);
@@ -1609,6 +1640,22 @@ export component AppWindow inherits Window {
                     compose-list: root.docker-compose-list;
                     compose-status: root.docker-compose-status;
                     compose-error: root.docker-compose-error;
+                    compose-pending: root.docker-compose-pending;
+                    compose-dialog-open: root.docker-compose-dialog-open;
+                    compose-creating: root.docker-compose-creating;
+                    compose-create-error: root.docker-compose-create-error;
+                    compose-file-path: root.docker-compose-file-path;
+                    compose-detail-open: root.docker-compose-detail-open;
+                    compose-detail-title: root.docker-compose-detail-title;
+                    compose-detail-meta: root.docker-compose-detail-meta;
+                    compose-detail-running: root.docker-compose-detail-running;
+                    compose-detail-file-path: root.docker-compose-detail-file-path;
+                    compose-detail-file: root.docker-compose-detail-file;
+                    compose-detail-file-loading: root.docker-compose-detail-file-loading;
+                    compose-detail-file-error: root.docker-compose-detail-file-error;
+                    compose-detail-loading: root.docker-compose-detail-loading;
+                    compose-detail-error: root.docker-compose-detail-error;
+                    compose-detail-services: root.docker-compose-detail-services;
                     network-list: root.docker-network-list;
                     network-status: root.docker-network-status;
                     network-error: root.docker-network-error;
@@ -1686,6 +1733,16 @@ export component AppWindow inherits Window {
                     image-filter-changed(text) => { root.docker-image-filter-changed(text); }
                     refresh-images() => { root.docker-refresh-images(); }
                     refresh-compose() => { root.docker-refresh-compose(); }
+                    compose-action(name, kind) => { root.docker-compose-action(name, kind); }
+                    compose-logs(name) => { root.docker-compose-logs(name); }
+                    compose-detail(name) => { root.docker-compose-detail(name); }
+                    close-compose-detail() => { root.docker-compose-close-detail(); }
+                    open-compose-dialog() => { root.docker-compose-open-dialog(); }
+                    dismiss-compose-dialog() => { root.docker-compose-dismiss-dialog(); }
+                    compose-pick-file() => { root.docker-compose-pick-file(); }
+                    create-compose(name, dir, source, file, yaml, start) => {
+                        root.docker-compose-create(name, dir, source, file, yaml, start);
+                    }
                     refresh-networks() => { root.docker-refresh-networks(); }
                     add-network() => { root.docker-add-network(); }
                     remove-network(name) => { root.docker-remove-network(name); }

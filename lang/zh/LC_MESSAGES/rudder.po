@@ -1260,3 +1260,65 @@ msgstr "请同时填写起始 IP 与池前缀"
 
 msgid "Subnet, gateway and IP pool can be left empty."
 msgstr "子网、网关与 IP 池可留空。"
+
+# Docker Compose 页（列表操作 + 新建项目弹窗 + 详情）
+
+msgid "Details"
+msgstr "详情"
+
+msgid "Delete project"
+msgstr "删除项目"
+
+msgid "Delete project?"
+msgstr "删除项目？"
+
+msgid "Project name"
+msgstr "项目名称"
+
+msgid "Source"
+msgstr "来源"
+
+msgid "Upload docker-compose.yml"
+msgstr "上传 docker-compose.yml"
+
+msgid "Create docker-compose.yml"
+msgstr "创建 docker-compose.yml"
+
+msgid "No file selected"
+msgstr "未选择文件"
+
+msgid "Select file"
+msgstr "选择文件"
+
+msgid "Start after creation"
+msgstr "创建后立即启动"
+
+msgid "Service"
+msgstr "服务"
+
+msgid "State"
+msgstr "状态"
+
+msgid "No containers in this project"
+msgstr "该项目没有容器"
+
+msgid "Only .yml / .yaml, up to 1MB"
+msgstr "仅支持 .yml / .yaml，最大 1MB"
+
+msgid "e.g. myapp"
+msgstr "例：myapp"
+
+msgid "e.g. /opt/myapp"
+msgstr "例：/opt/myapp"
+
+msgid "The file is written to <path>/docker-compose.yml; an existing file is overwritten"
+msgstr "文件将写入 <路径>/docker-compose.yml，同名文件会被覆盖"
+
+msgid "Lowercase letters, digits, \"-\" and \"_\" only"
+msgstr "只能使用小写字母、数字、\"-\" 与 \"_\""
+
+msgid "This stops and removes the containers and networks of this project and deletes its docker-compose.yml. Volumes are kept."
+msgstr "会停止并移除该项目的容器与网络，并删除其 docker-compose.yml；数据卷保留。"
+
+msgid "Compose file"
+msgstr "配置文件"

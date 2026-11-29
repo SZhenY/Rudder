@@ -191,6 +191,8 @@ pub(crate) struct ExecRequest {
     pub(crate) password: Option<crate::config::Secret>,
     pub(crate) timeout: std::time::Duration,
     pub(crate) max_output_bytes: usize,
+    /// 增量输出通道；`Some` 时每读到一块就转发，供构建日志实时显示。
+    pub(crate) stream: Option<tokio::sync::mpsc::UnboundedSender<Vec<u8>>>,
     pub(crate) reply: tokio::sync::oneshot::Sender<ExecResult>,
 }
 
@@ -305,6 +307,9 @@ pub(crate) async fn run_exec(
             };
             match message {
                 Some(ChannelMsg::Data { data }) => {
+                    if let Some(stream) = request.stream.as_ref() {
+                        let _ = stream.send(data.to_vec());
+                    }
                     let room = request.max_output_bytes.saturating_sub(stdout.len());
                     if data.len() > room {
                         result.truncated = true;
@@ -326,6 +331,9 @@ pub(crate) async fn run_exec(
                 Some(ChannelMsg::ExtendedData { data, ext }) => {
                     if ext != 1 {
                         continue;
+                    }
+                    if let Some(stream) = request.stream.as_ref() {
+                        let _ = stream.send(data.to_vec());
                     }
                     let room = request.max_output_bytes.saturating_sub(stderr.len());
                     if data.len() > room {

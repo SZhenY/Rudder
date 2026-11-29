@@ -393,6 +393,109 @@ pub fn run() -> Result<()> {
             }
         });
 
+        let compose_action_weak = window.as_weak();
+        let compose_action_runtime = ctx.runtime.clone();
+        let compose_action_handles = handles.clone();
+        window.on_docker_compose_action(move |name, kind| {
+            if let Some(w) = compose_action_weak.upgrade() {
+                let key = w.get_docker_active_host().to_string();
+                super::docker::compose_action(
+                    &w,
+                    &compose_action_runtime,
+                    &compose_action_handles,
+                    &key,
+                    name.as_str(),
+                    kind,
+                );
+            }
+        });
+
+        let compose_logs_weak = window.as_weak();
+        let compose_logs_runtime = ctx.runtime.clone();
+        let compose_logs_handles = handles.clone();
+        window.on_docker_compose_logs(move |name| {
+            if let Some(w) = compose_logs_weak.upgrade() {
+                let key = w.get_docker_active_host().to_string();
+                super::docker::compose_logs(
+                    &w,
+                    &compose_logs_runtime,
+                    &compose_logs_handles,
+                    &key,
+                    name.as_str(),
+                );
+            }
+        });
+
+        let compose_detail_weak = window.as_weak();
+        let compose_detail_runtime = ctx.runtime.clone();
+        let compose_detail_handles = handles.clone();
+        window.on_docker_compose_detail(move |name| {
+            if let Some(w) = compose_detail_weak.upgrade() {
+                let key = w.get_docker_active_host().to_string();
+                super::docker::fetch_compose_detail(
+                    &w,
+                    &compose_detail_runtime,
+                    &compose_detail_handles,
+                    &key,
+                    name.as_str(),
+                );
+            }
+        });
+
+        let compose_close_detail_weak = window.as_weak();
+        window.on_docker_compose_close_detail(move || {
+            if let Some(w) = compose_close_detail_weak.upgrade() {
+                super::docker::close_compose_detail(&w);
+            }
+        });
+
+        let compose_open_weak = window.as_weak();
+        window.on_docker_compose_open_dialog(move || {
+            if let Some(w) = compose_open_weak.upgrade() {
+                super::docker::open_compose_dialog(&w);
+            }
+        });
+
+        let compose_dismiss_weak = window.as_weak();
+        window.on_docker_compose_dismiss_dialog(move || {
+            if let Some(w) = compose_dismiss_weak.upgrade() {
+                super::docker::dismiss_compose_dialog(&w);
+            }
+        });
+
+        // rfd 是同步调用，选完再回填；仓库内其它文件选择走同一条路径。
+        let compose_pick_weak = window.as_weak();
+        window.on_docker_compose_pick_file(move || {
+            let Some(w) = compose_pick_weak.upgrade() else { return };
+            if let Some(path) = rfd::FileDialog::new()
+                .add_filter("Compose", &["yml", "yaml"])
+                .pick_file()
+            {
+                w.set_docker_compose_file_path(path.to_string_lossy().to_string().into());
+            }
+        });
+
+        let compose_create_weak = window.as_weak();
+        let compose_create_runtime = ctx.runtime.clone();
+        let compose_create_handles = handles.clone();
+        window.on_docker_compose_create(move |name, dir, source, file, yaml, start| {
+            if let Some(w) = compose_create_weak.upgrade() {
+                let key = w.get_docker_active_host().to_string();
+                super::docker::create_compose_project(
+                    &w,
+                    &compose_create_runtime,
+                    &compose_create_handles,
+                    &key,
+                    name.as_str(),
+                    dir.as_str(),
+                    source.as_str(),
+                    file.as_str(),
+                    yaml.as_str(),
+                    start,
+                );
+            }
+        });
+
         let refresh_registry_weak = window.as_weak();
         window.on_docker_refresh_registry(move || {
             if let Some(w) = refresh_registry_weak.upgrade() {
