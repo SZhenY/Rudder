@@ -1322,3 +1322,90 @@ msgstr "会停止并移除该项目的容器与网络，并删除其 docker-comp
 
 msgid "Compose file"
 msgstr "配置文件"
+
+msgid "From URL"
+msgstr "从 URL 添加"
+
+msgid "Import image file"
+msgstr "导入镜像文件"
+
+msgid "Remove unused images"
+msgstr "删除未使用的镜像"
+
+msgid "Export image"
+msgstr "导出镜像"
+
+msgid "Remove image"
+msgstr "删除镜像"
+
+msgid "Add image from URL"
+msgstr "从 URL 添加镜像"
+
+msgid "e.g. nginx, redis:7, or a Docker Hub page URL"
+msgstr "如 nginx、redis:7，或 Docker Hub 页面地址"
+
+msgid "User (optional)"
+msgstr "用户（选填）"
+
+msgid "registry user"
+msgstr "仓库用户名"
+
+msgid "Password (optional)"
+msgstr "密码（选填）"
+
+msgid "password"
+msgstr "密码"
+
+msgid "Keep login after pulling (for repeated private pulls)"
+msgstr "拉取后保持登录（便于连续拉取私有仓库）"
+
+msgid "Fill in both the user name and the password"
+msgstr "用户名和密码需要同时填写"
+
+msgid "Credentials are only used for this pull; by default they are removed afterwards"
+msgstr "凭据仅用于本次拉取，默认拉完即清除"
+
+msgid "Pull"
+msgstr "拉取"
+
+msgid "Pulling…"
+msgstr "拉取中…"
+
+msgid "Only .tar / .tar.gz / .tgz / .tar.zst, up to 8GB"
+msgstr "仅支持 .tar / .tar.gz / .tgz / .tar.zst，最大 8GB"
+
+msgid "Choose file"
+msgstr "选择文件"
+
+msgid "The archive is uploaded to /tmp, loaded, then deleted"
+msgstr "归档先上传到 /tmp，导入完成后自动删除"
+
+msgid "Importing…"
+msgstr "导入中…"
+
+msgid "Import"
+msgstr "导入"
+
+msgid "Remove unused images?"
+msgstr "删除未使用的镜像？"
+
+msgid "This removes every image not used by any container, including tagged ones. This cannot be undone."
+msgstr "这会删除所有未被任何容器使用的镜像（包括已打标签的），且不可恢复。"
+
+msgid "Images in use by containers will be skipped"
+msgstr "被容器使用的镜像会被跳过"
+
+msgid "I understand"
+msgstr "我已知晓"
+
+msgid "Removing…"
+msgstr "删除中…"
+
+msgid "Remove image?"
+msgstr "删除镜像？"
+
+msgid "Containers that still use this image keep running, but the image can no longer be restored from the host."
+msgstr "仍在使用该镜像的容器会继续运行，但镜像将无法从主机恢复。"
+
+msgid "Nothing can be removed right now"
+msgstr "当前没有可清理的镜像"

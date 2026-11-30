@@ -78,6 +78,12 @@ const TOOLS: &[ToolMeta] = &[
     ToolMeta { name: "docker_stop_container", require: &["exec"], show: &["exec"] },
     ToolMeta { name: "docker_restart_container", require: &["exec"], show: &["exec"] },
     ToolMeta { name: "docker_remove_container", require: &["exec"], show: &["exec"] },
+    ToolMeta { name: "docker_list_images", require: &["read"], show: &["read"] },
+    ToolMeta { name: "docker_pull_image", require: &["exec"], show: &["exec"] },
+    ToolMeta { name: "docker_remove_image", require: &["exec"], show: &["exec"] },
+    ToolMeta { name: "docker_prune_images", require: &["exec"], show: &["exec"] },
+    ToolMeta { name: "docker_save_image", require: &["exec"], show: &["exec"] },
+    ToolMeta { name: "docker_load_image", require: &["exec"], show: &["exec"] },
 ];
 
 fn meta(name: &str) -> Option<&'static ToolMeta> {

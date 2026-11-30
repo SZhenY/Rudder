@@ -1300,3 +1300,90 @@ msgstr "This stops and removes the containers and networks of this project and d
 
 msgid "Compose file"
 msgstr "Compose file"
+
+msgid "From URL"
+msgstr "From URL"
+
+msgid "Import image file"
+msgstr "Import image file"
+
+msgid "Remove unused images"
+msgstr "Remove unused images"
+
+msgid "Export image"
+msgstr "Export image"
+
+msgid "Remove image"
+msgstr "Remove image"
+
+msgid "Add image from URL"
+msgstr "Add image from URL"
+
+msgid "e.g. nginx, redis:7, or a Docker Hub page URL"
+msgstr "e.g. nginx, redis:7, or a Docker Hub page URL"
+
+msgid "User (optional)"
+msgstr "User (optional)"
+
+msgid "registry user"
+msgstr "registry user"
+
+msgid "Password (optional)"
+msgstr "Password (optional)"
+
+msgid "password"
+msgstr "password"
+
+msgid "Keep login after pulling (for repeated private pulls)"
+msgstr "Keep login after pulling (for repeated private pulls)"
+
+msgid "Fill in both the user name and the password"
+msgstr "Fill in both the user name and the password"
+
+msgid "Credentials are only used for this pull; by default they are removed afterwards"
+msgstr "Credentials are only used for this pull; by default they are removed afterwards"
+
+msgid "Pull"
+msgstr "Pull"
+
+msgid "Pulling…"
+msgstr "Pulling…"
+
+msgid "Only .tar / .tar.gz / .tgz / .tar.zst, up to 8GB"
+msgstr "Only .tar / .tar.gz / .tgz / .tar.zst, up to 8GB"
+
+msgid "Choose file"
+msgstr "Choose file"
+
+msgid "The archive is uploaded to /tmp, loaded, then deleted"
+msgstr "The archive is uploaded to /tmp, loaded, then deleted"
+
+msgid "Importing…"
+msgstr "Importing…"
+
+msgid "Import"
+msgstr "Import"
+
+msgid "Remove unused images?"
+msgstr "Remove unused images?"
+
+msgid "This removes every image not used by any container, including tagged ones. This cannot be undone."
+msgstr "This removes every image not used by any container, including tagged ones. This cannot be undone."
+
+msgid "Images in use by containers will be skipped"
+msgstr "Images in use by containers will be skipped"
+
+msgid "I understand"
+msgstr "I understand"
+
+msgid "Removing…"
+msgstr "Removing…"
+
+msgid "Remove image?"
+msgstr "Remove image?"
+
+msgid "Containers that still use this image keep running, but the image can no longer be restored from the host."
+msgstr "Containers that still use this image keep running, but the image can no longer be restored from the host."
+
+msgid "Nothing can be removed right now"
+msgstr "Nothing can be removed right now"

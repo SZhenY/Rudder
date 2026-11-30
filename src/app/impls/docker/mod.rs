@@ -21,6 +21,14 @@ use crate::docker::{
 
 #[path = "registry.rs"]
 mod registry;
+#[path = "images.rs"]
+mod images;
+/// 本地镜像页的写操作（拉取 / 导入 / 导出 / 删除 / 清理）。
+pub(crate) use images::{
+    confirm_prune, confirm_remove, dismiss_confirm, dismiss_import_dialog, dismiss_prune,
+    dismiss_url_dialog, export_suggest_name, export_to, import, on_transfer, open_import_dialog,
+    open_prune, open_url_dialog, pull, request_remove,
+};
 use crate::i18n::t;
 use crate::resource::system::format_bytes_per_sec;
 use crate::resource::TabStatuses;
@@ -1600,6 +1608,18 @@ fn forget_local_compose(key: &str, name: &str) {
 /// 构建 / 启动的输出上限：拉镜像的进度行可能上百 KB。
 const COMPOSE_OUTPUT_MAX: usize = 1024 * 1024 + 64 * 1024;
 
+/// 把包装后的命令还原成给用户看的一行：去掉 PATH 前缀与 sudo / su 外壳。
+///
+/// 输出窗里只写 `docker …` 本身 —— 用户要看的是「我在跑什么」，不是我们的
+/// 提权管道。找不到 `docker ` 时原样返回（极少见）。
+pub(crate) fn display_command(cmd: &str) -> String {
+    let trimmed = match cmd.find("docker ") {
+        Some(index) => &cmd[index..],
+        None => cmd,
+    };
+    format!("$ {}", trimmed.trim_end().trim_end_matches('\'').trim_end())
+}
+
 /// 主机展示名（标题里用）；没有标题时退回 host key。
 fn compose_host_label(key: &str) -> String {
     HUB.with(|hub| {
@@ -1616,10 +1636,18 @@ fn compose_host_label(key: &str) -> String {
     })
 }
 
+/// docker 的进度输出用 `\r` 原地重绘；只读文本区不认它，会把整段挤成一行。
+pub(crate) fn displayable(text: &str) -> String {
+    if !text.contains('\r') {
+        return text.to_string();
+    }
+    text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
 /// 把累积的构建输出刷到窗口。节流调用：进度行一秒能来十几条，每条都刷会拖慢 UI。
 fn flush_output_text(weak: &slint::Weak<AppWindow>, text: &str) {
     let weak = weak.clone();
-    let snapshot = text.to_string();
+    let snapshot = displayable(text);
     let _ = slint::invoke_from_event_loop(move || {
         if weak.upgrade().is_none() {
             return;
@@ -1652,9 +1680,12 @@ fn compose_output_job(
     is_create: bool,
 ) {
     let title = format!("{} - {}", t("构建", "Build"), name);
+    // 窗口一打开就写命令回显：拉镜像卡在网络上时命令可能几分钟不吐一个字，
+    // 只显示「加载中」会被当成卡死（用户要的是「一开始就看得到过程」）。
+    let echo = format!("{}\n", display_command(&cmd));
     let text_cell = log_text_cell();
-    *text_cell.borrow_mut() = String::new();
-    super::sub_windows::show_output_window(window, &text_cell, host_label, &title, true);
+    *text_cell.borrow_mut() = echo.clone();
+    super::sub_windows::show_output_window(window, &text_cell, host_label, &title, false);
 
     let weak = window.as_weak();
     let name = name.to_string();
@@ -1662,12 +1693,29 @@ fn compose_output_job(
         // 边读边刷：拉镜像的进度行要实时出现，不能等命令结束才一次性显示。
         let (tx, mut chunk_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
         let mut result_rx = handle.exec_streaming(cmd, password, timeout, COMPOSE_OUTPUT_MAX, tx);
-        let mut streamed = String::new();
+        let mut streamed = echo.clone();
         let mut last_flush = std::time::Instant::now();
+        // 拉基础镜像时 compose 可能几分钟不输出，补一行说明免得窗口看着像卡死。
+        let notice = tokio::time::sleep(Duration::from_secs(3));
+        tokio::pin!(notice);
+        let mut noticed = false;
+        let mut received = false;
         let result = loop {
             tokio::select! {
+                _ = &mut notice, if !noticed => {
+                    noticed = true;
+                    streamed.push_str(&format!(
+                        "{}…\n",
+                        t(
+                            "（等待远端输出，过程中会实时追加）",
+                            "(waiting for output; it streams in as it arrives)"
+                        )
+                    ));
+                    flush_output_text(&weak, &streamed);
+                }
                 chunk = chunk_rx.recv() => match chunk {
                     Some(bytes) => {
+                        received = true;
                         streamed.push_str(&String::from_utf8_lossy(&bytes));
                         if last_flush.elapsed() >= Duration::from_millis(120) {
                             last_flush = std::time::Instant::now();
@@ -1694,27 +1742,34 @@ fn compose_output_job(
 
             let (body, ok, truncated, why) = match result {
                 Err(_) => (
-                    t(
-                        "会话已关闭，操作结果未知",
-                        "The session closed before the action finished",
-                    )
-                    .to_string(),
+                    format!(
+                        "{echo}{}",
+                        t(
+                            "会话已关闭，操作结果未知",
+                            "The session closed before the action finished"
+                        )
+                    ),
                     false,
                     false,
                     t("会话已关闭", "session closed").to_string(),
                 ),
                 Ok(res) => {
-                    // stdout 与 stderr 分别回来：进度行多在 stderr，拼成一段按序展示。
-                    let mut body = res.stdout.trim_end().to_string();
-                    let err = res.stderr.trim_end();
-                    if !err.is_empty() {
-                        if !body.is_empty() {
-                            body.push('\n');
+                    // 增量一块都没收到时用最终结果补齐，否则沿用已累积的内容。
+                    let mut body = if !received {
+                        let mut body = res.stdout.trim_end().to_string();
+                        let err = res.stderr.trim_end();
+                        if !err.is_empty() {
+                            if !body.is_empty() {
+                                body.push('\n');
+                            }
+                            body.push_str(err);
                         }
-                        body.push_str(err);
-                    }
-                    if body.is_empty() {
-                        body = t("（没有输出）", "(no output)").to_string();
+                        format!("{echo}{body}")
+                    } else {
+                        streamed.clone()
+                    };
+                    if body.trim() == echo.trim() {
+                        body = format!("{echo}{}", t("（没有输出）", "(no output)"));
                     }
                     body.push_str(&format!(
                         "\nExited:{}",
@@ -1730,6 +1785,7 @@ fn compose_output_job(
                 }
             };
 
+            let body = displayable(&body);
             *cell.borrow_mut() = body.clone();
             if let Some(log) = log.as_ref() {
                 log.set_log_text(body.into());
@@ -2675,6 +2731,7 @@ enum Pending {
     Container,
     Network,
     Compose,
+    Image,
 }
 
 struct Mutation {
@@ -2773,6 +2830,7 @@ fn set_pending(window: &AppWindow, pending: Pending, value: &str) {
         Pending::Container => window.set_docker_pending_id(value.into()),
         Pending::Network => window.set_docker_network_pending(value.into()),
         Pending::Compose => window.set_docker_compose_pending(value.into()),
+        Pending::Image => window.set_docker_image_pending(value.into()),
     }
 }
 
@@ -4137,12 +4195,17 @@ fn apply_section_lists(window: &AppWindow, hub: &mut DockerHub) {
                 });
                 DockerImage {
                     id: image.id.as_str().into(),
+                    // 无标签镜像用短 ID 当名字：显示 `<none>` 既不可读也没法区分两个 none。
                     name: if image.dangling {
-                        "<none>".into()
+                        parse::normalize_image_id(&image.id).into()
                     } else {
                         image.repository.as_str().into()
                     },
-                    tag: image.tag.as_str().into(),
+                    tag: if image.dangling {
+                        "—".into()
+                    } else {
+                        image.tag.as_str().into()
+                    },
                     size: image.size.as_str().into(),
                     created: image.created.as_str().into(),
                     in_use: count.is_some_and(|count| count > 0),

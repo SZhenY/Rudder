@@ -698,6 +698,7 @@ fn mon_cmd(interval: u32) -> Vec<u8> {
                         timeout,
                         max_output_bytes,
                         stream,
+                        stdin,
                         reply,
                     }) => {
                         pending_execs.push_back(ExecRequest {
@@ -706,6 +707,7 @@ fn mon_cmd(interval: u32) -> Vec<u8> {
                             timeout,
                             max_output_bytes,
                             stream,
+                            stdin,
                             reply,
                         });
                         start_next_exec(

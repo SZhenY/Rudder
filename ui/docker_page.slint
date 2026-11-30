@@ -26,6 +26,9 @@ import { DockerCredentialsDialog } from "docker_parts/credentials.slint";
 import { DockerNetworkDialog } from "docker_parts/network_dialog.slint";
 import { DockerComposeDialog } from "docker_parts/compose_dialog.slint";
 import { DockerComposeDetail } from "docker_parts/compose_detail.slint";
+import {
+    DockerImageUrlDialog, DockerImageImportDialog, DockerImagePruneDialog,
+} from "docker_parts/image_dialogs.slint";
 import { ConfirmDialog } from "confirm_dialog.slint";
 import { SessionInfo } from "welcome_rows.slint";
 
@@ -59,6 +62,33 @@ export component DockerPage inherits Rectangle {
     /// idle / loading / ok / empty / error
     in property <string> image-status: "idle";
     in property <string> image-error;
+    /// 正在导出 / 删除的镜像 id（整行半透明并禁用点击）。
+    in property <string> image-pending;
+    /// 从 URL 添加弹窗（全部由 Rust 驱动）。
+    in property <bool> image-url-open: false;
+    in property <bool> image-url-busy: false;
+    in property <string> image-url-error;
+    in property <string> image-url-progress;
+    /// 导入归档弹窗。
+    in property <bool> image-import-open: false;
+    in property <bool> image-import-busy: false;
+    in property <string> image-import-file;
+    in property <string> image-import-error;
+    in property <string> image-import-status;
+    in property <float> image-import-percent: -1.0;
+    /// 清理未使用镜像确认。
+    in property <bool> image-prune-open: false;
+    in property <bool> image-prune-busy: false;
+    in property <int> image-prune-count;
+    in property <string> image-prune-size;
+    in property <string> image-prune-note;
+    /// 将被清理的镜像（`name:tag · size`）。
+    in property <[string]> image-prune-items;
+    /// 删除单个镜像确认。
+    in property <bool> image-confirm-open: false;
+    in property <string> image-confirm-id;
+    in property <string> image-confirm-name;
+    in property <string> image-confirm-note;
 
     in property <[DockerComposeRow]> compose-list;
     in property <string> compose-status: "idle";
@@ -166,6 +196,20 @@ export component DockerPage inherits Rectangle {
     callback compose-filter-changed(string);
     callback image-filter-changed(string);
     callback refresh-images();
+    callback image-add-url();
+    callback image-add-import();
+    callback image-pull(string /* image */, string /* user */, string /* password */, bool /* keep login */);
+    callback image-pick-file();
+    callback image-import(string /* local path */);
+    callback image-export(string /* image id */);
+    callback image-request-remove(string /* image id */);
+    callback image-confirm-remove();
+    callback image-confirm-cancel();
+    callback image-open-prune();
+    callback image-confirm-prune();
+    callback dismiss-image-url();
+    callback dismiss-image-import();
+    callback dismiss-image-prune();
     callback refresh-compose();
     callback compose-action(string /* project */, int /* 0=start 1=stop 2=restart 3=remove */);
     callback compose-logs(string);
@@ -359,10 +403,14 @@ export component DockerPage inherits Rectangle {
                     rows: root.image-list;
                     status: root.image-status;
                     error-text: root.image-error;
+                    pending: root.image-pending;
                     filter-changed(text) => { root.image-filter-changed(text); }
                     refresh() => { root.refresh-images(); }
-                    add() => {}
-                    action(id) => {}
+                    add-url() => { root.image-add-url(); }
+                    add-import() => { root.image-add-import(); }
+                    export(id) => { root.image-export(id); }
+                    remove(id) => { root.image-request-remove(id); }
+                    prune() => { root.image-open-prune(); }
                 }
                 DockerNetworksPage {
                     x: 0px;
@@ -543,6 +591,56 @@ export component DockerPage inherits Rectangle {
         close() => { root.close-compose-detail(); }
         action(kind) => { root.compose-action(root.compose-detail-title, kind); }
         logs(name) => { root.compose-logs(name); }
+    }
+
+    // --- 镜像：从 URL 添加（整页模态）-----------------------------------
+    if root.image-url-open : DockerImageUrlDialog {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        busy: root.image-url-busy;
+        error-text: root.image-url-error;
+        progress: root.image-url-progress;
+        submit(image, user, password, keep) => {
+            root.image-pull(image, user, password, keep);
+        }
+        dismiss => { root.dismiss-image-url(); }
+    }
+
+    // --- 镜像：导入归档 --------------------------------------------------
+    if root.image-import-open : DockerImageImportDialog {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        busy: root.image-import-busy;
+        file-path: root.image-import-file;
+        error-text: root.image-import-error;
+        status: root.image-import-status;
+        percent: root.image-import-percent;
+        pick-file => { root.image-pick-file(); }
+        submit => { root.image-import(root.image-import-file); }
+        dismiss => { root.dismiss-image-import(); }
+    }
+
+    // --- 镜像：清理未使用（危险操作，红色按钮 + 勾选确认）----------------
+    if root.image-prune-open : DockerImagePruneDialog {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        busy: root.image-prune-busy;
+        count: root.image-prune-count;
+        size: root.image-prune-size;
+        note: root.image-prune-note;
+        items: root.image-prune-items;
+        confirm => { root.image-confirm-prune(); }
+        dismiss => { root.dismiss-image-prune(); }
+    }
+
+    // --- 镜像：删除单个 ------------------------------------------------
+    ConfirmDialog {
+        is-open: root.image-confirm-open;
+        title: @tr("Remove image?");
+        message: @tr("Containers that still use this image keep running, but the image can no longer be restored from the host.");
+        detail: root.image-confirm-note == ""
+            ? root.image-confirm-name
+            : root.image-confirm-name + " — " + root.image-confirm-note;
+        confirm-label: @tr("Remove image");
+        confirm => { root.image-confirm-remove(); }
+        cancel => { root.image-confirm-cancel(); }
     }
 
     // --- 删除容器确认（整页模态：覆盖标签栏与二级导航）------------------

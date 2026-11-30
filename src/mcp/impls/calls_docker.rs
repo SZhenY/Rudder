@@ -67,6 +67,111 @@ pub(super) async fn call(state: &SharedState, name: &str, args: &Value) -> Resul
                 "truncated": truncated,
             }))
         }
+        "docker_list_images" => {
+            let res = exec(state, &tab_id, command::images(&elev), READ_TIMEOUT, 512 * 1024).await?;
+            let parsed = parse::parse_images(&res.stdout);
+            // 「使用中」按运行中容器统计，与界面口径一致：停止的容器不算占用。
+            let usage = image_usage_map(state, &tab_id, &elev).await;
+            Ok(json!({
+                "host": host,
+                "tab_id": tab_id,
+                "total": parsed.rows.len(),
+                "bad_lines": parsed.bad_lines,
+                "usage_known": usage.is_some(),
+                "images": parsed.rows.iter().map(|image| {
+                    let used = usage.as_ref()
+                        .and_then(|map| map.get(&parse::normalize_image_id(&image.id)).copied());
+                    json!({
+                        "id": image.id,
+                        "repository": image.repository,
+                        "tag": image.tag,
+                        "name": image.display_name,
+                        "size": image.size,
+                        "created": image.created,
+                        "dangling": image.dangling,
+                        "in_use": used.is_some_and(|count| count > 0),
+                        "use_count": used.unwrap_or(0),
+                    })
+                }).collect::<Vec<_>>(),
+            }))
+        }
+        "docker_pull_image" => {
+            let image = str_arg(args, "image")?;
+            let (reference, _registry) = command::normalize_image_ref(&image)
+                .ok_or_else(|| McpError::Invalid(format!("invalid image reference: {image}")))?;
+            let cmd = command::image_pull(&reference, &elev)
+                .map_err(|_| McpError::Invalid("invalid image reference".into()))?;
+            let res = exec(state, &tab_id, cmd, Duration::from_secs(300), 512 * 1024).await?;
+            let tail: Vec<String> = res
+                .stdout
+                .lines()
+                .filter(|line| !line.trim().is_empty())
+                .rev()
+                .take(8)
+                .map(|line| truncate_chars(line.to_string(), 400).0)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            Ok(json!({
+                "host": host,
+                "tab_id": tab_id,
+                "image": reference,
+                "ok": true,
+                "output_tail": tail,
+            }))
+        }
+        "docker_remove_image" => {
+            let image = str_arg(args, "image_id")?;
+            let force = bool_arg(args, "force", false);
+            let cmd = command::image_rm(&image, force, &elev)
+                .map_err(|_| McpError::Invalid("invalid image_id".into()))?;
+            exec(state, &tab_id, cmd, Duration::from_secs(120), 64 * 1024).await?;
+            Ok(json!({
+                "host": host,
+                "tab_id": tab_id,
+                "image_id": image,
+                "force": force,
+                "ok": true,
+            }))
+        }
+        "docker_prune_images" => {
+            let cmd = command::image_prune_all(&elev);
+            let res = exec(state, &tab_id, cmd, Duration::from_secs(180), 128 * 1024).await?;
+            Ok(json!({
+                "host": host,
+                "tab_id": tab_id,
+                "ok": true,
+                "output": truncate_chars(res.stdout.trim().to_string(), 4000).0,
+            }))
+        }
+        "docker_save_image" => {
+            let image = str_arg(args, "image_id")?;
+            let path = str_arg(args, "path")?;
+            let cmd = command::image_save(&image, &path, &elev)
+                .map_err(|_| McpError::Invalid("invalid image_id or path".into()))?;
+            exec(state, &tab_id, cmd, Duration::from_secs(600), 64 * 1024).await?;
+            Ok(json!({
+                "host": host,
+                "tab_id": tab_id,
+                "image_id": image,
+                "path": path,
+                "ok": true,
+            }))
+        }
+        "docker_load_image" => {
+            let path = str_arg(args, "path")?;
+            let cmd = command::image_load(&path, &elev)
+                .map_err(|_| McpError::Invalid("invalid path".into()))?;
+            let res = exec(state, &tab_id, cmd, Duration::from_secs(600), 128 * 1024).await?;
+            Ok(json!({
+                "host": host,
+                "tab_id": tab_id,
+                "path": path,
+                "ok": true,
+                "output": truncate_chars(res.stdout.trim().to_string(), 2000).0,
+            }))
+        }
         _ => {
             let container = str_arg(args, "container_id")?;
             let timeout_ms = int_arg(args, "timeout_ms", 30_000, 5_000, 120_000);
@@ -124,8 +229,36 @@ pub(super) async fn call(state: &SharedState, name: &str, args: &Value) -> Resul
     }
 }
 
-fn resolve_session(state: &SharedState, args: &Value) -> Result<(String, String), McpError> {
-    let statuses = state
+/// 镜像短 ID → 引用它的**运行中**容器数；任一步失败返回 `None`（未知）。
+async fn image_usage_map(
+    state: &SharedState,
+    tab_id: &str,
+    elev: &command::Elevation,
+) -> Option<std::collections::HashMap<String, u32>> {
+    let ps = exec(state, tab_id, command::ps(false, elev), READ_TIMEOUT, 512 * 1024)
+        .await
+        .ok()?;
+    let ids: Vec<String> = parse::parse_ps(&ps.stdout)
+        .rows
+        .iter()
+        .map(|container| container.id.clone())
+        .collect();
+    if ids.is_empty() {
+        return Some(std::collections::HashMap::new());
+    }
+    let cmd = command::image_usage(&ids, elev)?;
+    let res = exec(state, tab_id, cmd, READ_TIMEOUT, 512 * 1024).await.ok()?;
+    let mut usage: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
+    for line in res.stdout.lines() {
+        let id = parse::normalize_image_id(line.trim());
+        if !id.is_empty() {
+            *usage.entry(id).or_insert(0) += 1;
+        }
+    }
+    Some(usage)
+}
+
+fn resolve_session(state: &SharedState, args: &Value) -> Result<(String, String), McpError> {    let statuses = state
         .app
         .tab_statuses
         .lock()

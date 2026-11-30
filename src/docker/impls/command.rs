@@ -401,6 +401,286 @@ pub(crate) fn images(elev: &Elevation) -> String {
     wrap(elev, "docker images --format '{{json .}}'")
 }
 
+// ---------------------------------------------------------------------------
+// 镜像：拉取 / 登录 / 导入导出 / 删除 / 清理
+// ---------------------------------------------------------------------------
+
+/// 镜像引用：`[registry[:port]/]repo[/repo]:tag`，可带 `@sha256:…` 摘要。
+///
+/// Docker 的引用本身全小写，仓库段允许 `_` 与 `.`；tag 允许大小写、`_`、`.`、`-`。
+/// 首字符必须字母数字 —— 挡住 `-f`、`--help` 这类会被当成参数的值。
+pub(crate) fn checked_image_ref(name: &str) -> Result<&str, ()> {
+    let name = name.trim();
+    if name.is_empty() || name.len() > 255 {
+        return Err(());
+    }
+    let first = name.as_bytes()[0];
+    if !first.is_ascii_alphanumeric() {
+        return Err(());
+    }
+    if !name.bytes().all(|b| {
+        b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'/' | b':' | b'-' | b'@')
+    }) {
+        return Err(());
+    }
+    // 只允许一个 `@`，且不能出现在开头 / 结尾。
+    if name.matches('@').count() > 1 {
+        return Err(());
+    }
+    if name.ends_with('@') || name.ends_with('/') || name.ends_with(':') {
+        return Err(());
+    }
+    Ok(name)
+}
+
+/// `docker pull <name>`。
+pub(crate) fn image_pull(name: &str, elev: &Elevation) -> Result<String, ()> {
+    let name = checked_image_ref(name)?;
+    Ok(wrap(elev, &format!("docker pull -- {name}")))
+}
+
+/// 从用户输入得到 `(规范化镜像引用, 登录用 registry)`。
+///
+/// 接受：`nginx`、`repo/image:tag`、`registry:5000/repo/image`、Docker Hub 页面 URL。
+/// 缺 tag 补 `:latest`（有 `@sha256:` 摘要时不补）。registry 只在确实像主机名
+/// （含 `.` / `:` 或是 `localhost`）时才有值，否则是 Docker Hub 默认。
+///
+/// UI 与 MCP 共用这一份：两边对「用户到底想要哪个镜像」的判断必须一致。
+pub(crate) fn normalize_image_ref(input: &str) -> Option<(String, String)> {
+    let raw = input.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let mut text = if raw.starts_with("http://") || raw.starts_with("https://") {
+        hub_url_ref(raw)?
+    } else {
+        raw.to_string()
+    };
+    text = text.trim_end_matches('/').to_string();
+    if text.is_empty() {
+        return None;
+    }
+
+    // 已带 tag：最后一个 `:` 在最后一个 `/` 之后，且不是 `@sha256:` 摘要。
+    let tag_known = !text.contains('@')
+        && match (text.rfind('/'), text.rfind(':')) {
+            (Some(slash), Some(colon)) => colon > slash,
+            (None, Some(_)) => true,
+            _ => false,
+        };
+    if !tag_known && !text.contains('@') {
+        text.push_str(":latest");
+    }
+    let reference = checked_image_ref(&text).ok()?.to_string();
+
+    let first = reference.split('/').next().unwrap_or_default();
+    let is_host = reference.contains('/')
+        && (first.contains('.') || first.contains(':') || first == "localhost");
+    let registry = if is_host { first.to_string() } else { String::new() };
+    Some((reference, registry))
+}
+
+/// Docker Hub 页面 URL → 镜像引用。
+///
+/// 支持 `hub.docker.com/r/<ns>/<repo>`、`/_/<repo>`，以及带 `/tags?name=<tag>`
+/// 的页面（把 tag 带出来）。其它站点的 URL 一律拒绝 —— 猜不出仓库路径时宁可
+/// 报错，也不要拼出一个看起来能跑错的镜像名。
+fn hub_url_ref(url: &str) -> Option<String> {
+    let rest = url
+        .trim_start_matches("https://")
+        .trim_start_matches("http://");
+    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    if host != "hub.docker.com" && !host.ends_with(".hub.docker.com") {
+        return None;
+    }
+    let path = path.split(['?', '#']).next().unwrap_or("");
+    let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    let repo = match segments.as_slice() {
+        ["r", ns, repo, ..] => format!("{ns}/{repo}"),
+        ["_", repo, ..] => (*repo).to_string(),
+        _ => return None,
+    };
+    let tag = url
+        .split_once('?')
+        .and_then(|(_, query)| query.split('&').find_map(|pair| pair.strip_prefix("name=")))
+        .map(str::trim)
+        .filter(|tag| !tag.is_empty());
+    Some(match tag {
+        Some(tag) => format!("{repo}:{tag}"),
+        None => repo,
+    })
+}
+
+/// 登录用的 registry 主机名：`host[:port]`，不含路径。空串 = Docker Hub 默认。
+pub(crate) fn checked_registry(host: &str) -> Result<&str, ()> {
+    let host = host.trim();
+    if host.is_empty() {
+        return Ok("");
+    }
+    if host.len() > 255 {
+        return Err(());
+    }
+    let (name, port) = match host.rsplit_once(':') {
+        Some((name, port)) if !port.is_empty() => (name, Some(port)),
+        _ => (host, None),
+    };
+    if name.is_empty() || name.starts_with('.') || name.starts_with('-') {
+        return Err(());
+    }
+    if !name
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+    {
+        return Err(());
+    }
+    if let Some(port) = port
+        && !port.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err(());
+    }
+    Ok(host)
+}
+
+/// `docker login [-u user] --password-stdin`。
+///
+/// 口令只经 exec 通道的 stdin 写入（见 `SessionHandle::exec_with_stdin`），
+/// 既不在命令行里，也不会进远端 shell 的历史。
+pub(crate) fn image_login(registry: &str, user: &str, elev: &Elevation) -> Result<String, ()> {
+    let registry = checked_registry(registry)?;
+    let server = if registry.is_empty() {
+        String::new()
+    } else {
+        format!(" {registry}")
+    };
+    let user = user.trim();
+    let user_flag = if user.is_empty() {
+        String::new()
+    } else {
+        format!(" -u {}", account_name(user))
+    };
+    Ok(wrap(
+        elev,
+        &format!("docker login{server}{user_flag} --password-stdin"),
+    ))
+}
+
+/// `docker logout <registry>`：清理拉取后残留的凭据。
+pub(crate) fn image_logout(registry: &str, elev: &Elevation) -> Result<String, ()> {
+    let registry = checked_registry(registry)?;
+    let server = if registry.is_empty() {
+        String::new()
+    } else {
+        format!(" {registry}")
+    };
+    Ok(wrap(elev, &format!("docker logout{server}")))
+}
+
+/// 远端绝对文件路径白名单：只允许字母数字与 `/ . _ - :`，拒绝引号与换行。
+pub(crate) fn checked_remote_path(path: &str) -> Result<&str, ()> {
+    let path = path.trim();
+    if path.is_empty() || path.len() > 512 || !path.starts_with('/') {
+        return Err(());
+    }
+    if !path
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-' | b':'))
+    {
+        return Err(());
+    }
+    if path.ends_with('/') {
+        return Err(());
+    }
+    Ok(path)
+}
+
+/// `docker save -o <path> <id>`：导出镜像为 tar。
+/// 保存目标：`repo:tag` 引用或镜像 ID（可带 `sha256:` 前缀）。
+fn checked_image_target(target: &str) -> Result<&str, ()> {
+    checked_image_id(target).or_else(|_| checked_image_ref(target))
+}
+
+pub(crate) fn image_save(target: &str, path: &str, elev: &Elevation) -> Result<String, ()> {
+    image_save_many(&[target.to_string()], path, elev)
+}
+
+/// 一次导出多个引用（同一镜像的所有标签）：归档里的 RepoTags 会带上全部名字，
+/// 换台机器 load 回来仍是完整的 `repo:tag`，不会退化成 `<none>`。
+pub(crate) fn image_save_many(
+    targets: &[String],
+    path: &str,
+    elev: &Elevation,
+) -> Result<String, ()> {
+    const MAX_TARGETS: usize = 32;
+    if targets.is_empty() || targets.len() > MAX_TARGETS {
+        return Err(());
+    }
+    let path = checked_remote_path(path)?;
+    let mut refs = String::new();
+    for target in targets {
+        let target = checked_image_target(target)?;
+        if !refs.is_empty() {
+            refs.push(' ');
+        }
+        refs.push_str(target);
+    }
+    Ok(wrap(elev, &format!("docker save -o {path} -- {refs}")))
+}
+
+/// `docker image inspect <target>`：导出时连同镜像详情一起存下来。
+pub(crate) fn image_inspect(target: &str, elev: &Elevation) -> Result<String, ()> {
+    let target = checked_image_target(target)?;
+    Ok(wrap(
+        elev,
+        &format!("docker image inspect -- {target}"),
+    ))
+}
+
+/// `docker load -i <path>`：从 tar 导入镜像。
+pub(crate) fn image_load(path: &str, elev: &Elevation) -> Result<String, ()> {
+    let path = checked_remote_path(path)?;
+    Ok(wrap(elev, &format!("docker load -i {path}")))
+}
+
+/// 镜像 ID：允许 `sha256:` 前缀（`docker load` 的 `Loaded image ID` 就带前缀）。
+fn checked_image_id(id: &str) -> Result<&str, ()> {
+    let id = id.trim();
+    let bare = id.strip_prefix("sha256:").unwrap_or(id);
+    if bare.is_empty()
+        || bare.len() > CONTAINER_ID_MAX
+        || !bare.bytes().all(|b| b.is_ascii_alphanumeric())
+    {
+        return Err(());
+    }
+    Ok(id)
+}
+
+/// `docker tag <id> <name>`：给无标签的镜像补一个可引用的名字。
+pub(crate) fn image_tag(id: &str, name: &str, elev: &Elevation) -> Result<String, ()> {
+    let id = checked_image_id(id)?;
+    let name = checked_image_ref(name)?;
+    Ok(wrap(elev, &format!("docker tag {id} {name}")))
+}
+
+/// `docker rmi [-f] <id>`。
+pub(crate) fn image_rm(id: &str, force: bool, elev: &Elevation) -> Result<String, ()> {
+    let id = checked_id(id)?;
+    let force = if force { "-f " } else { "" };
+    Ok(wrap(elev, &format!("docker rmi {force}-- {id}")))
+}
+
+/// `docker image prune -a -f`：删除所有未被容器使用的镜像。
+///
+/// `-f` 跳过交互确认 —— 确认由 UI 承担（红色弹窗 + 「我已知晓」勾选）。
+pub(crate) fn image_prune_all(elev: &Elevation) -> String {
+    wrap(elev, "docker image prune -a -f")
+}
+
+/// `rm -f <path>`：清理导入/导出用的远端临时归档。
+pub(crate) fn remove_remote_file(path: &str, elev: &Elevation) -> Result<String, ()> {
+    let path = checked_remote_path(path)?;
+    Ok(wrap(elev, &format!("rm -f {path}")))
+}
+
 /// 网络列表。
 pub(crate) fn network_ls(elev: &Elevation) -> String {
     wrap(elev, "docker network ls --format '{{json .}}'")
@@ -1183,5 +1463,137 @@ mod tests {
         assert_eq!(probe.service_up, None);
         assert_eq!(probe.direct, None);
         assert!(probe.is_empty());
+    }
+
+    #[test]
+    fn image_commands_quote_and_validate() {
+        let elev = direct();
+
+        // pull：合法引用原样下发，非法值（含空格 / 引号 / 开头是 `-`）直接拒绝。
+        assert!(image_pull("nginx", &elev)
+            .unwrap()
+            .ends_with("docker pull -- nginx"));
+        assert!(image_pull("registry:5000/team/app:1.2-amd64", &elev)
+            .unwrap()
+            .ends_with("docker pull -- registry:5000/team/app:1.2-amd64"));
+        assert!(image_pull("alpine@sha256:abcdef", &elev).is_ok());
+        assert!(image_pull("-rf /", &elev).is_err());
+        assert!(image_pull("nginx; rm -rf /", &elev).is_err());
+        assert!(image_pull("nginx:latest\nrm", &elev).is_err());
+        assert!(image_pull("nginx@", &elev).is_err());
+        assert!(image_pull("", &elev).is_err());
+        assert!(checked_image_ref(&"a".repeat(256)).is_err());
+
+        // login：口令不在命令行里（只走 stdin），用户名走白名单。
+        let cmd = image_login("registry.example.com:5000", "deploy", &elev).unwrap();
+        assert!(cmd.ends_with(
+            "docker login registry.example.com:5000 -u deploy --password-stdin"
+        ));
+        assert!(!cmd.contains("password="));
+        // 空 registry = Docker Hub 默认，不写 server 参数。
+        assert!(image_login("", "", &elev)
+            .unwrap()
+            .ends_with("docker login --password-stdin"));
+        // 用户名含 shell 元字符时退回 root，绝不出现在命令里。
+        assert!(!image_login("", "bad; rm -rf /", &elev)
+            .unwrap()
+            .contains("bad;"));
+        assert!(image_login("https://index.docker.io/v1/", "", &elev).is_err());
+        assert!(image_login("host:port", "", &elev).is_err());
+
+        assert!(image_logout("registry.example.com", &elev)
+            .unwrap()
+            .ends_with("docker logout registry.example.com"));
+        assert!(image_logout("", &elev).unwrap().ends_with("docker logout"));
+
+        // save / load：id 与绝对路径都过白名单。
+        // 按引用保存（带 RepoTags），而不是按 ID —— 否则再 load 回来就是 <none>。
+        assert!(image_save("nginx:latest", "/tmp/rudder-image-1.tar", &elev)
+            .unwrap()
+            .ends_with("docker save -o /tmp/rudder-image-1.tar -- nginx:latest"));
+        assert!(image_save("9f2c", "/tmp/rudder-image-1.tar", &elev)
+            .unwrap()
+            .ends_with("docker save -o /tmp/rudder-image-1.tar -- 9f2c"));
+        // 多标签：一条 save 带全部引用。
+        assert_eq!(
+            image_save_many(
+                &["nginx:latest".to_string(), "nginx:1.25".to_string()],
+                "/tmp/a.tar",
+                &elev
+            )
+            .unwrap(),
+            format!(
+                "{PATH_PREFIX}docker save -o /tmp/a.tar -- nginx:latest nginx:1.25"
+            )
+        );
+        assert!(image_save_many(&[], "/tmp/a.tar", &elev).is_err());
+        assert!(image_inspect("nginx:latest", &elev)
+            .unwrap()
+            .ends_with("docker image inspect -- nginx:latest"));
+        assert!(image_load("/tmp/rudder-image-1.tar", &elev)
+            .unwrap()
+            .ends_with("docker load -i /tmp/rudder-image-1.tar"));
+        assert!(image_save("9f2c", "relative.tar", &elev).is_err());
+        assert!(image_save("9f2c", "/tmp/a b.tar", &elev).is_err());
+        assert!(image_load("/tmp/a'b.tar", &elev).is_err());
+        assert!(image_load("/tmp/", &elev).is_err());
+
+        assert!(image_tag("sha256:9f2c", "app:latest", &elev)
+            .unwrap()
+            .ends_with("docker tag sha256:9f2c app:latest"));
+        assert!(image_tag("9f2c", "bad name", &elev).is_err());
+
+        assert!(image_rm("9f2c", false, &elev)
+            .unwrap()
+            .ends_with("docker rmi -- 9f2c"));
+        assert!(image_rm("9f2c", true, &elev)
+            .unwrap()
+            .ends_with("docker rmi -f -- 9f2c"));
+        assert!(image_rm("bad id", false, &elev).is_err());
+
+        assert!(image_prune_all(&elev)
+            .ends_with("docker image prune -a -f"));
+        assert!(remove_remote_file("/tmp/rudder-image-1.tar", &elev)
+            .unwrap()
+            .ends_with("rm -f /tmp/rudder-image-1.tar"));
+
+        // 四档提权都套同一层外壳。
+        let sudo = Elevation::sudo_nopass("");
+        assert!(image_pull("nginx", &sudo)
+            .unwrap()
+            .contains("sudo -n env PATH=\"$PATH\" docker pull"));
+        assert!(image_prune_all(&Elevation::su("root"))
+            .contains("su - root -c '"));
+    }
+
+    #[test]
+    fn image_refs_are_normalized_from_names_and_hub_urls() {
+        let norm = |input: &str| normalize_image_ref(input);
+        assert_eq!(norm("nginx").unwrap().0, "nginx:latest");
+        assert!(norm("nginx").unwrap().1.is_empty());
+        assert_eq!(norm("redis:7").unwrap().0, "redis:7");
+        assert_eq!(norm("bitnami/redis:7.2").unwrap().0, "bitnami/redis:7.2");
+        // registry 带端口：`:` 在 `/` 之前，不是 tag。
+        let (reference, registry) = norm("registry:5000/team/app").unwrap();
+        assert_eq!(reference, "registry:5000/team/app:latest");
+        assert_eq!(registry, "registry:5000");
+        assert_eq!(norm("ghcr.io/a/b").unwrap().1, "ghcr.io");
+        // 摘要不补 tag。
+        assert_eq!(
+            norm("alpine@sha256:abcdef").unwrap().0,
+            "alpine@sha256:abcdef"
+        );
+        // Hub 页面 URL。
+        assert_eq!(norm("https://hub.docker.com/r/library/nginx").unwrap().0, "library/nginx:latest");
+        assert_eq!(norm("https://hub.docker.com/_/nginx/").unwrap().0, "nginx:latest");
+        assert_eq!(
+            norm("https://hub.docker.com/r/bitnami/redis/tags?page=1&name=7.2").unwrap().0,
+            "bitnami/redis:7.2"
+        );
+        // 其它站点 / 非法输入一律拒绝。
+        assert!(norm("https://gitee.com/x/y").is_none());
+        assert!(norm("  ").is_none());
+        assert!(norm("bad name").is_none());
+        assert!(norm("-rf").is_none());
     }
 }

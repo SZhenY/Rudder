@@ -13,9 +13,11 @@ export component DockerPage inherits VerticalLayout {
     in property <bool> lang-en;
     in-out property <bool> docker-auto-discover;
     in-out property <bool> docker-use-sudo: true;
+    in-out property <bool> docker-export-meta: true;
     callback reset-page(string);
     callback set-docker-auto-discover(bool);
     callback set-docker-use-sudo(bool);
+    callback set-docker-export-meta(bool);
 
     padding-left: Theme.sp-20;
     padding-right: Theme.sp-20;
@@ -52,6 +54,22 @@ export component DockerPage inherits VerticalLayout {
             show-divider: false;
             checked <=> root.docker-use-sudo;
             toggled(v) => { root.set-docker-use-sudo(v); }
+        }
+    }
+
+    SettingsSection {
+        section-id: "docker.export";
+        lang-en: root.lang-en;
+        title-zh: "导出镜像";
+        title-en: "IMAGE EXPORT";
+        SettingSwitch {
+            label: root.lang-en ? "Save image metadata when exporting" : "导出镜像时同时保存元数据";
+            desc: root.lang-en
+                ? "Writes a <file>.meta.json next to the archive with the name, every tag, ID, size, creation time and the full docker image inspect output. Import prefers it to restore the image name. When off, only the .tar is exported."
+                : "在归档旁另存一份 <文件名>.meta.json：名称、全部标签、ID、大小、创建时间与 docker image inspect 详情，导入时优先用它还原镜像名。关闭后只导出 .tar。";
+            show-divider: false;
+            checked <=> root.docker-export-meta;
+            toggled(v) => { root.set-docker-export-meta(v); }
         }
     }
 

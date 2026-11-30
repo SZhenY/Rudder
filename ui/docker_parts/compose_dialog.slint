@@ -282,8 +282,9 @@ export component DockerComposeDialog inherits Rectangle {
                 }
             }
 
+            // 必须 `<=>`：单向绑定下点击只改子组件本地值，draft-start 永远是 false。
             CheckRow {
-                checked: root.draft-start;
+                checked <=> root.draft-start;
                 text: @tr("Start after creation");
                 interactive: !root.creating;
             }

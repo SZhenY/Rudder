@@ -575,6 +575,94 @@ pub(crate) async fn run_sftp(
                 });
             }
 
+            SftpCommand::TransferExact {
+                local,
+                remote,
+                upload,
+                id,
+                reply,
+            } => {
+                // 与面板传输同一套流水线：分块 + 进度事件 + 可取消，只是目标点
+                // 写死（上传到 / 下载到指定的完整文件路径）。
+                let handle = handle.clone();
+                let events = events.clone();
+                let cancel = Arc::new(AtomicBool::new(false));
+                cancels
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(id.clone(), cancel.clone());
+                let cancels_done = cancels.clone();
+                let name = local
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| base_name(&remote));
+                tokio::spawn(async move {
+                    let result = async {
+                        if upload {
+                            match upload_pipelined(
+                                &handle, &local, &remote, &name, &id, &events, &cancel,
+                            )
+                            .await
+                            {
+                                Ok(true) => tokio::fs::metadata(&local)
+                                    .await
+                                    .map(|m| m.len())
+                                    .map_err(|err| err.to_string()),
+                                Ok(false) => Err(format!(
+                                    "upload of {} was cancelled",
+                                    local.display()
+                                )),
+                                Err(err) => {
+                                    emit_transfer(TransferEmit {
+                                        events: &events,
+                                        id: &id,
+                                        name: &name,
+                                        is_upload: true,
+                                        transferred: 0,
+                                        total: 0,
+                                        state: 2,
+                                        msg: &err.to_string(),
+                                    });
+                                    Err(format!("{err:#}"))
+                                }
+                            }
+                        } else {
+                            let local = local.to_string_lossy().to_string();
+                            match download_impl(
+                                &handle, &remote, &local, &name, &id, &events, &cancel,
+                            )
+                            .await
+                            {
+                                Ok(true) => tokio::fs::metadata(&local)
+                                    .await
+                                    .map(|m| m.len())
+                                    .map_err(|err| err.to_string()),
+                                Ok(false) => Err(format!("download of {remote} was cancelled")),
+                                Err(err) => {
+                                    emit_transfer(TransferEmit {
+                                        events: &events,
+                                        id: &id,
+                                        name: &name,
+                                        is_upload: false,
+                                        transferred: 0,
+                                        total: 0,
+                                        state: 2,
+                                        msg: &err.to_string(),
+                                    });
+                                    Err(format!("{err:#}"))
+                                }
+                            }
+                        }
+                    }
+                    .await;
+                    let _ = reply.send(result);
+                    cancels_done
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&id);
+                });
+            }
+
             SftpCommand::RefreshDir(path) => {
                 // File panel — same as ListDir（共用 emit_panel_dir）。
                 emit_panel_dir(&sftp, &events, &path).await;

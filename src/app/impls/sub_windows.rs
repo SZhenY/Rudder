@@ -528,9 +528,9 @@ pub(super) fn show_docker_log(
     log.set_loading(loading);
     // 窗口复用时要跟着换内容；新建时 ensure_log 已经设过同值。
     log.set_log_text(text.borrow().clone().into());
-    if loading {
-        log.set_status("".into());
-    }
+    // 每次开窗都清掉上一次的底栏状态：现在是「命令回显 + 实时输出」，
+    // 残留一句「已完成」会让人以为这次也结束了。
+    log.set_status("".into());
     sync_log_metrics(main, &log);
     if log.window().is_visible() {
         return;
@@ -573,9 +573,9 @@ pub(super) fn show_output_window(
     log.set_loading(loading);
     log.set_truncated(false);
     log.set_log_text(text.borrow().clone().into());
-    if loading {
-        log.set_status("".into());
-    }
+    // 每次开窗都清掉上一次的底栏状态：现在是「命令回显 + 实时输出」，
+    // 残留一句「已完成」会让人以为这次也结束了。
+    log.set_status("".into());
     sync_log_metrics(main, &log);
     if log.window().is_visible() {
         return;

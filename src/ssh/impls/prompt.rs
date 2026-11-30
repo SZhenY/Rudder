@@ -193,6 +193,8 @@ pub(crate) struct ExecRequest {
     pub(crate) max_output_bytes: usize,
     /// 增量输出通道；`Some` 时每读到一块就转发，供构建日志实时显示。
     pub(crate) stream: Option<tokio::sync::mpsc::UnboundedSender<Vec<u8>>>,
+    /// 打开通道后立刻写入的数据（口令走 stdin，不进命令行）。与 `password` 互斥。
+    pub(crate) stdin: Option<Vec<u8>>,
     pub(crate) reply: tokio::sync::oneshot::Sender<ExecResult>,
 }
 
@@ -267,6 +269,14 @@ pub(crate) async fn run_exec(
             return;
         }
     };
+
+    // 通用 stdin：口令这类数据在通道打开后立刻写入并 eof（命令读到 EOF 即结束输入）。
+    // 与提权路径互斥：那边要等 sudo 打出提示再写，这里不等任何提示。
+    if !privileged && let Some(mut input) = request.stdin {
+        let _ = channel.data(&input[..]).await;
+        let _ = channel.eof().await;
+        input.zeroize();
+    }
 
     let mut stdout: Vec<u8> = Vec::new();
     let mut stderr: Vec<u8> = Vec::new();

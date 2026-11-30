@@ -316,6 +316,166 @@ pub fn run() -> Result<()> {
             }
         });
 
+        // --- 镜像写操作：拉取 / 导入 / 导出 / 删除 / 清理 -----------------
+        let img_add_url_weak = window.as_weak();
+        window.on_docker_image_add_url(move || {
+            if let Some(w) = img_add_url_weak.upgrade() {
+                super::docker::open_url_dialog(&w);
+            }
+        });
+
+        let img_add_import_weak = window.as_weak();
+        window.on_docker_image_add_import(move || {
+            if let Some(w) = img_add_import_weak.upgrade() {
+                super::docker::open_import_dialog(&w);
+            }
+        });
+
+        let img_pull_weak = window.as_weak();
+        let img_pull_runtime = ctx.runtime.clone();
+        let img_pull_handles = handles.clone();
+        window.on_docker_image_pull(move |image, user, password, keep| {
+            if let Some(w) = img_pull_weak.upgrade() {
+                let key = w.get_docker_active_host().to_string();
+                super::docker::pull(
+                    &w,
+                    &img_pull_runtime,
+                    &img_pull_handles,
+                    &key,
+                    image.as_str(),
+                    user.as_str(),
+                    password.as_str(),
+                    keep,
+                );
+            }
+        });
+
+        let img_pick_weak = window.as_weak();
+        window.on_docker_image_pick_file(move || {
+            let Some(w) = img_pick_weak.upgrade() else { return };
+            if let Some(path) = rfd::FileDialog::new()
+                .add_filter("Image archive", &["tar", "gz", "tgz", "zst"])
+                .pick_file()
+            {
+                w.set_docker_image_import_file(path.to_string_lossy().to_string().into());
+            }
+        });
+
+        let img_import_weak = window.as_weak();
+        let img_import_runtime = ctx.runtime.clone();
+        let img_import_handles = handles.clone();
+        let img_import_sftp = sftp_handles.clone();
+        window.on_docker_image_import(move |path| {
+            if let Some(w) = img_import_weak.upgrade() {
+                let key = w.get_docker_active_host().to_string();
+                super::docker::import(
+                    &w,
+                    &img_import_runtime,
+                    &img_import_handles,
+                    &img_import_sftp,
+                    &key,
+                    path.as_str(),
+                );
+            }
+        });
+
+        // 导出：先在本机选保存位置（rfd 是同步调用），再下发 save + 下载。
+        let img_export_weak = window.as_weak();
+        let img_export_runtime = ctx.runtime.clone();
+        let img_export_handles = handles.clone();
+        let img_export_sftp = sftp_handles.clone();
+        window.on_docker_image_export(move |id| {
+            let Some(w) = img_export_weak.upgrade() else { return };
+            let key = w.get_docker_active_host().to_string();
+            let suggested = super::docker::export_suggest_name(&key, id.as_str());
+            let Some(path) = rfd::FileDialog::new()
+                .set_title(crate::i18n::t("导出镜像", "Export image"))
+                .set_file_name(suggested)
+                .add_filter("tar", &["tar"])
+                .save_file()
+            else {
+                return;
+            };
+            super::docker::export_to(
+                &w,
+                &img_export_runtime,
+                &img_export_handles,
+                &img_export_sftp,
+                &key,
+                id.as_str(),
+                &path.to_string_lossy(),
+            );
+        });
+
+        let img_remove_weak = window.as_weak();
+        window.on_docker_image_request_remove(move |id| {
+            if let Some(w) = img_remove_weak.upgrade() {
+                let key = w.get_docker_active_host().to_string();
+                super::docker::request_remove(&w, &key, id.as_str());
+            }
+        });
+
+        let img_confirm_remove_weak = window.as_weak();
+        let img_confirm_remove_runtime = ctx.runtime.clone();
+        let img_confirm_remove_handles = handles.clone();
+        window.on_docker_image_confirm_remove(move || {
+            if let Some(w) = img_confirm_remove_weak.upgrade() {
+                let key = w.get_docker_active_host().to_string();
+                super::docker::confirm_remove(
+                    &w,
+                    &img_confirm_remove_runtime,
+                    &img_confirm_remove_handles,
+                    &key,
+                );
+            }
+        });
+
+        let img_confirm_cancel_weak = window.as_weak();
+        window.on_docker_image_confirm_cancel(move || {
+            if let Some(w) = img_confirm_cancel_weak.upgrade() {
+                super::docker::dismiss_confirm(&w);
+            }
+        });
+
+        let img_prune_weak = window.as_weak();
+        window.on_docker_image_open_prune(move || {
+            if let Some(w) = img_prune_weak.upgrade() {
+                let key = w.get_docker_active_host().to_string();
+                super::docker::open_prune(&w, &key);
+            }
+        });
+
+        let img_prune_confirm_weak = window.as_weak();
+        let img_prune_runtime = ctx.runtime.clone();
+        let img_prune_handles = handles.clone();
+        window.on_docker_image_confirm_prune(move || {
+            if let Some(w) = img_prune_confirm_weak.upgrade() {
+                let key = w.get_docker_active_host().to_string();
+                super::docker::confirm_prune(&w, &img_prune_runtime, &img_prune_handles, &key);
+            }
+        });
+
+        let img_dismiss_url_weak = window.as_weak();
+        window.on_docker_dismiss_image_url(move || {
+            if let Some(w) = img_dismiss_url_weak.upgrade() {
+                super::docker::dismiss_url_dialog(&w);
+            }
+        });
+
+        let img_dismiss_import_weak = window.as_weak();
+        window.on_docker_dismiss_image_import(move || {
+            if let Some(w) = img_dismiss_import_weak.upgrade() {
+                super::docker::dismiss_import_dialog(&w);
+            }
+        });
+
+        let img_dismiss_prune_weak = window.as_weak();
+        window.on_docker_dismiss_image_prune(move || {
+            if let Some(w) = img_dismiss_prune_weak.upgrade() {
+                super::docker::dismiss_prune(&w);
+            }
+        });
+
         let refresh_compose_weak = window.as_weak();
         window.on_docker_refresh_compose(move || {
             if let Some(w) = refresh_compose_weak.upgrade() {

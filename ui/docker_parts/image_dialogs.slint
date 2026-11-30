@@ -1,0 +1,406 @@
+//! 本地镜像页的三个弹窗：从 URL 添加 / 导入归档 / 清理未使用镜像。
+//!
+//! 三者共用 `DockerModalShell`（遮罩 + 实心卡片 + 可拖动标题栏）。卡片高度由
+//! 内容撑开，文案长短变化只是向下长，不会把按钮顶出视野。
+
+import { Theme } from "../theme.slint";
+import { IconText } from "../components/text.slint";
+import { StateSurface } from "../components/interactive.slint";
+import { ScrollView } from "std-widgets.slint";
+import { GhostButton, LabeledInput } from "../widgets.slint";
+import { DockerModalShell, DockerCheckRow } from "dialog_shell.slint";
+
+/// 细进度条。`percent < 0` 时画一个短条表示「正在准备」。
+component ProgressBar inherits Rectangle {
+    in property <float> percent: -1.0;
+
+    height: 6px * Theme.ui-scale;
+    border-radius: 3px * Theme.ui-scale;
+    background: Theme.bg-elevated;
+
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        height: parent.height;
+        width: parent.width * clamp(root.percent < 0.0 ? 0.12 : root.percent, 0.0, 1.0);
+        border-radius: 3px * Theme.ui-scale;
+        background: Theme.accent;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 从 URL 添加
+// ---------------------------------------------------------------------------
+
+export component DockerImageUrlDialog inherits Rectangle {
+    in property <bool> busy: false;
+    in property <string> error-text;
+    in property <string> progress;
+
+    callback submit(string /* image */, string /* user */, string /* password */, bool /* keep login */);
+    callback dismiss();
+
+    private property <string> draft-image: "";
+    private property <string> draft-user: "";
+    private property <string> draft-password: "";
+    private property <bool> draft-keep: false;
+
+    private property <bool> cred-bad: (root.draft-user == "") != (root.draft-password == "");
+    private property <bool> can-submit: root.draft-image != "" && !root.cred-bad && !root.busy;
+
+    DockerModalShell {
+        width: parent.width;
+        height: parent.height;
+        title: @tr("Add image from URL");
+        card-width: 480px * Theme.ui-zoom;
+        closable: !root.busy;
+        dismiss => { root.dismiss(); }
+
+        LabeledInput {
+            label: @tr("Image");
+            placeholder: @tr("e.g. nginx, redis:7, or a Docker Hub page URL");
+            value <=> root.draft-image;
+            auto-focus: true;
+        }
+
+        HorizontalLayout {
+            spacing: Theme.sp-8;
+            LabeledInput {
+                label: @tr("User (optional)");
+                placeholder: @tr("registry user");
+                value <=> root.draft-user;
+                horizontal-stretch: 1;
+            }
+            LabeledInput {
+                label: @tr("Password (optional)");
+                placeholder: @tr("password");
+                value <=> root.draft-password;
+                password: true;
+                horizontal-stretch: 1;
+            }
+        }
+
+        // 必须用 `<=>`：单向绑定下点击只会改子组件的本地值，父属性永远不变。
+        DockerCheckRow {
+            checked <=> root.draft-keep;
+            text: @tr("Keep login after pulling (for repeated private pulls)");
+            interactive: !root.busy;
+        }
+
+        if root.busy && root.progress != "" : HorizontalLayout {
+            spacing: Theme.sp-8;
+            IconText { text: "\u{E5D5}"; font-size: Theme.fs-sm; color: Theme.accent; vertical-alignment: center; }
+            Text {
+                text: root.progress;
+                font-size: Theme.fs-sm;
+                color: Theme.text-secondary;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                overflow: elide;
+            }
+        }
+
+        // 常驻提示行：错误优先，否则说清楚凭据会被怎么处理。
+        Text {
+            text: root.error-text != "" ? root.error-text
+                : (root.cred-bad ? @tr("Fill in both the user name and the password")
+                : @tr("Credentials are only used for this pull; by default they are removed afterwards"));
+            font-size: Theme.fs-xs;
+            color: root.error-text != "" || root.cred-bad ? Theme.danger : Theme.text-muted;
+            wrap: word-wrap;
+            line-height-factor: 1.35;
+            max-height: 54px * Theme.ui-scale;
+            overflow: elide;
+        }
+
+        HorizontalLayout {
+            alignment: end;
+            spacing: Theme.sp-8;
+            GhostButton {
+                text: @tr("Cancel");
+                clicked => { root.dismiss(); }
+            }
+            StateSurface {
+                width: 96px * Theme.ui-zoom;
+                height: 30px * Theme.ui-zoom;
+                radius: Theme.radius-sm;
+                interactive: root.can-submit;
+                clicked => {
+                    if (root.can-submit) {
+                        root.submit(root.draft-image, root.draft-user, root.draft-password, root.draft-keep);
+                    }
+                }
+                Text {
+                    text: root.busy ? @tr("Pulling…") : @tr("Pull");
+                    font-size: Theme.fs-md;
+                    color: Theme.text-primary;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 导入归档
+// ---------------------------------------------------------------------------
+
+export component DockerImageImportDialog inherits Rectangle {
+    in property <bool> busy: false;
+    in property <string> file-path;
+    in property <string> error-text;
+    in property <string> status;
+    in property <float> percent: -1.0;
+
+    callback pick-file();
+    callback submit();
+    callback dismiss();
+
+    private property <bool> can-submit: root.file-path != "" && !root.busy;
+
+    DockerModalShell {
+        width: parent.width;
+        height: parent.height;
+        title: @tr("Import image file");
+        card-width: 480px * Theme.ui-zoom;
+        closable: !root.busy;
+        dismiss => { root.dismiss(); }
+
+        // 文件行：路径只读显示，右边是「选择文件」。
+        Rectangle {
+            height: 64px * Theme.ui-scale;
+            border-radius: Theme.radius-sm;
+            border-width: 1px;
+            border-color: Theme.border-subtle;
+            background: Theme.bg-panel;
+
+            HorizontalLayout {
+                padding-left: Theme.sp-12;
+                padding-right: Theme.sp-12;
+                spacing: Theme.sp-10;
+                cross-axis-alignment: center;
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 2px * Theme.ui-scale;
+                    alignment: center;
+                    Text {
+                        text: root.file-path == "" ? @tr("No file selected") : root.file-path;
+                        font-size: Theme.fs-sm;
+                        color: root.file-path == "" ? Theme.text-muted : Theme.text-primary;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: @tr("Only .tar / .tar.gz / .tgz / .tar.zst, up to 8GB");
+                        font-size: Theme.fs-xs;
+                        color: Theme.text-muted;
+                        overflow: elide;
+                    }
+                }
+
+                StateSurface {
+                    width: 96px * Theme.ui-zoom;
+                    height: 28px * Theme.ui-zoom;
+                    radius: Theme.radius-sm;
+                    outlined: true;
+                    interactive: !root.busy;
+                    clicked => { root.pick-file(); }
+                    Text {
+                        text: @tr("Choose file");
+                        font-size: Theme.fs-sm;
+                        color: Theme.text-secondary;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+
+        if root.busy : VerticalLayout {
+            spacing: Theme.sp-6;
+            ProgressBar { percent: root.percent; }
+            Text {
+                text: root.status;
+                font-size: Theme.fs-xs;
+                color: Theme.text-secondary;
+                overflow: elide;
+            }
+        }
+
+        Text {
+            text: root.error-text != "" ? root.error-text
+                : @tr("The archive is uploaded to /tmp, loaded, then deleted");
+            font-size: Theme.fs-xs;
+            color: root.error-text != "" ? Theme.danger : Theme.text-muted;
+            wrap: word-wrap;
+            line-height-factor: 1.35;
+            max-height: 54px * Theme.ui-scale;
+            overflow: elide;
+        }
+
+        HorizontalLayout {
+            alignment: end;
+            spacing: Theme.sp-8;
+            GhostButton {
+                text: @tr("Cancel");
+                clicked => { root.dismiss(); }
+            }
+            StateSurface {
+                width: 96px * Theme.ui-zoom;
+                height: 30px * Theme.ui-zoom;
+                radius: Theme.radius-sm;
+                interactive: root.can-submit;
+                clicked => {
+                    if (root.can-submit) {
+                        root.submit();
+                    }
+                }
+                Text {
+                    text: root.busy ? @tr("Importing…") : @tr("Import");
+                    font-size: Theme.fs-md;
+                    color: Theme.text-primary;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 清理未使用镜像（危险操作）
+// ---------------------------------------------------------------------------
+
+export component DockerImagePruneDialog inherits Rectangle {
+    in property <bool> busy: false;
+    in property <int> count;
+    in property <string> size;
+    in property <string> note;
+    /// 将被删除的镜像（`name:tag · size`），由 Rust 按「无容器使用」筛好。
+    in property <[string]> items;
+
+    callback confirm();
+    callback dismiss();
+
+    private property <bool> acknowledged: false;
+    private property <bool> ready: root.acknowledged && !root.busy && root.count > 0;
+
+    DockerModalShell {
+        width: parent.width;
+        height: parent.height;
+        title: @tr("Remove unused images?");
+        card-width: 480px * Theme.ui-zoom;
+        closable: !root.busy;
+        dismiss => { root.dismiss(); }
+
+        HorizontalLayout {
+            spacing: Theme.sp-10;
+            IconText {
+                text: "\u{E002}";
+                font-size: 22px * Theme.ui-zoom;
+                color: Theme.danger;
+                vertical-alignment: center;
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: Theme.sp-4;
+                Text {
+                    text: @tr("This removes every image not used by any container, including tagged ones. This cannot be undone.");
+                    font-size: Theme.fs-sm;
+                    color: Theme.text-primary;
+                    wrap: word-wrap;
+                    line-height-factor: 1.35;
+                }
+                Text {
+                    text: root.note;
+                    font-size: Theme.fs-xs;
+                    color: Theme.text-muted;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        Rectangle { height: 1px; background: Theme.border-subtle; }
+
+        // 可清理清单：空列表时给明确解释，而不是让「删除」按钮无故变灰。
+        if root.items.length == 0 : Text {
+            text: @tr("Nothing can be removed right now");
+            font-size: Theme.fs-sm;
+            color: Theme.text-secondary;
+            wrap: word-wrap;
+        }
+
+        if root.items.length > 0 : Rectangle {
+            height: min(root.items.length * 20px * Theme.ui-scale + Theme.sp-8, 140px * Theme.ui-scale);
+            border-radius: Theme.radius-sm;
+            border-width: 1px;
+            border-color: Theme.border-subtle;
+            background: Theme.bg-panel;
+
+            ScrollView {
+                content-width: self.visible-width;
+                content-height: max(self.visible-height, item-list.preferred-height + Theme.sp-8);
+
+                item-list := VerticalLayout {
+                    x: Theme.sp-8;
+                    y: Theme.sp-4;
+                    width: max(parent.visible-width - 2 * Theme.sp-8, 1px);
+                    spacing: 1px;
+                    for item in root.items : Text {
+                        text: item;
+                        font-size: Theme.fs-xs;
+                        color: Theme.text-primary;
+                        height: 18px * Theme.ui-scale;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+            }
+        }
+
+        Text {
+            text: @tr("Images in use by containers will be skipped");
+            font-size: Theme.fs-xs;
+            color: Theme.text-muted;
+            wrap: word-wrap;
+            visible: root.items.length > 0;
+        }
+
+        DockerCheckRow {
+            checked <=> root.acknowledged;
+            text: @tr("I understand");
+            interactive: !root.busy && root.count > 0;
+        }
+
+        HorizontalLayout {
+            alignment: end;
+            spacing: Theme.sp-8;
+            GhostButton {
+                text: @tr("Cancel");
+                clicked => { root.dismiss(); }
+            }
+            // 红色主按钮：只有勾选「我已知晓」才可点。
+            Rectangle {
+                width: 132px * Theme.ui-zoom;
+                height: 30px * Theme.ui-zoom;
+                border-radius: Theme.radius-sm;
+                background: Theme.danger;
+                opacity: root.ready ? 1 : 0.45;
+                Text {
+                    text: root.busy ? @tr("Removing…")
+                        : (root.count > 0 ? @tr("Remove") + " " + root.count : @tr("Remove"));
+                    font-size: Theme.fs-sm;
+                    color: #ffffff;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    enabled: root.ready;
+                    clicked => { root.confirm(); }
+                }
+            }
+        }
+    }
+}
