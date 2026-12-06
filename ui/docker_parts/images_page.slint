@@ -1,12 +1,15 @@
-//! 本地镜像：只读列表（第一批），运行 / 推送 / 删除 / 添加镜像置灰。
+//! 本地镜像：可操作列表（拉取 / 导入 / 导出 / 删除 / 清理未使用）。
 //!
 //! 排版：`16 | 图标 36 | 12 | 名称 + meta | 12 | 操作 92 | 12`。meta 行按固定槽位
 //! 排布（状态 / 创建时间 / 标签 / 大小），同一页各行的值起点严格对齐。
 //!
 //! 骨架在任何状态下尺寸恒定：页头 / 分隔线 / 卡片 / 分隔线 / 统计条，加载与空态
 //! 的提示画在卡片内部（见 list_card.slint），切页不会整页重排。
+//!
+//! 行内菜单与页头菜单都必须用顶层 `PopupWindow`：`ListView` 会裁剪行内子元素，
+//! 普通叠加层会被切掉（同 `sftp_panel/file_list.slint`）。
 
-import { Theme } from "../theme.slint";
+import { Theme, AnimationSettings } from "../theme.slint";
 import { IconText } from "../components/text.slint";
 import { StateSurface } from "../components/interactive.slint";
 import { ListView } from "std-widgets.slint";
@@ -16,16 +19,59 @@ import { DockerListCard, DockerListFooter } from "list_card.slint";
 import { DockerIconTile, DockerMeta, DockerStatus } from "list_parts.slint";
 import { DockerImage } from "types.slint";
 
+/// 页头 / 行内菜单的一行。
+component ImageMenuItem inherits Rectangle {
+    in property <string> label;
+    in property <bool> danger: false;
+    callback clicked();
+
+    height: 26px * Theme.ui-scale;
+    border-radius: Theme.radius-sm;
+    background: ta.has-hover ? Theme.state-hover : transparent;
+    animate background {
+        duration: ta.has-hover ? AnimationSettings.enter-state() : AnimationSettings.exit-state();
+        easing: ta.has-hover ? AnimationSettings.e-enter() : AnimationSettings.e-exit();
+        enabled: AnimationSettings.enabled;
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    Text {
+        x: 10px * Theme.ui-scale;
+        width: max(1px, parent.width - 20px * Theme.ui-scale);
+        height: parent.height;
+        text: root.label;
+        overflow: elide;
+        color: root.danger ? Theme.danger : Theme.text-primary;
+        font-size: Theme.fs-sm;
+        vertical-alignment: center;
+    }
+}
+
 export component DockerImagesPage inherits Rectangle {
     in property <[DockerImage]> rows;
     in property <string> status: "idle";
     in property <string> error-text;
+    /// 正在导出 / 删除的镜像 id：整行半透明并禁用点击。
+    in property <string> pending;
     in-out property <string> filter-text;
 
     callback filter-changed(string);
     callback refresh();
-    callback add();
-    callback action(string);
+    callback add-url();
+    callback add-import();
+    callback export(string);
+    callback remove(string);
+    callback prune();
+
+    // 菜单状态：目标镜像与菜单坐标（相对本组件）。
+    private property <string> menu-id;
+    private property <length> menu-x;
+    private property <length> menu-y;
+    private property <length> menu-w: 132px * Theme.ui-scale;
 
     private property <bool> tight: root.width < 740px * Theme.ui-zoom;
 
@@ -43,10 +89,12 @@ export component DockerImagesPage inherits Rectangle {
             search-text: root.filter-text;
             search-placeholder: @tr("Search images");
             action-label: @tr("Add image");
-            action-enabled: false;
+            action-enabled: true;
+            more-enabled: true;
             search-edited(text) => { root.filter-text = text; root.filter-changed(text); }
             refresh() => { root.refresh(); }
-            action() => { root.add(); }
+            action() => { add-menu.show(); }
+            more() => { more-menu.show(); }
         }
 
         Rectangle { height: 1px; background: Theme.border-subtle; }
@@ -101,8 +149,12 @@ export component DockerImagesPage inherits Rectangle {
                 for row in root.rows : Rectangle {
                     width: 100%;
                     height: Theme.row-h-card;
+                    opacity: row.id == root.pending ? 0.45 : 1;
                     background: row-ta.has-hover ? Theme.state-hover : transparent;
-                    row-ta := TouchArea { mouse-cursor: pointer; }
+                    row-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        enabled: row.id != root.pending;
+                    }
 
                     HorizontalLayout {
                         padding-left: Theme.sp-16;
@@ -157,9 +209,46 @@ export component DockerImagesPage inherits Rectangle {
                             width: 92px * Theme.ui-zoom;
                             height: 28px * Theme.ui-zoom;
                             spacing: 4px * Theme.ui-zoom;
+                            // 推送 / 运行依赖还没有的功能，保持置灰。
                             ActionIcon { width: 28px * Theme.ui-zoom; height: 28px * Theme.ui-zoom; glyph-size: 16px * Theme.ui-zoom; glyph: "\u{E5D5}"; tip: @tr("Push (later release)"); enabled: false; }
                             ActionIcon { width: 28px * Theme.ui-zoom; height: 28px * Theme.ui-zoom; glyph-size: 16px * Theme.ui-zoom; glyph: "\u{E037}"; tip: @tr("Run (later release)"); enabled: false; }
-                            ActionIcon { width: 28px * Theme.ui-zoom; height: 28px * Theme.ui-zoom; glyph-size: 16px * Theme.ui-zoom; glyph: "\u{E5D4}"; tip: @tr("More actions (later release)"); enabled: false; }
+
+                            // 更多：导出 / 删除。
+                            more := Rectangle {
+                                width: 28px * Theme.ui-zoom;
+                                height: 28px * Theme.ui-zoom;
+                                border-radius: Theme.radius-sm;
+                                background: more-ta.has-hover ? Theme.state-hover : transparent;
+                                animate background {
+                                    duration: more-ta.has-hover ? AnimationSettings.enter-state() : AnimationSettings.exit-state();
+                                    easing: more-ta.has-hover ? AnimationSettings.e-enter() : AnimationSettings.e-exit();
+                                    enabled: AnimationSettings.enabled;
+                                }
+                                IconText {
+                                    text: "\u{E5D4}";
+                                    font-size: 16px * Theme.ui-zoom;
+                                    color: Theme.text-secondary;
+                                    centered: true;
+                                }
+                                more-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    enabled: row.id != root.pending;
+                                    pointer-event(ev) => {
+                                        if (ev.kind == PointerEventKind.down) {
+                                            root.menu-id = row.id;
+                                            root.menu-x = min(
+                                                self.absolute-position.x + self.mouse-x - root.absolute-position.x,
+                                                max(0px, root.width - root.menu-w - Theme.sp-8),
+                                            );
+                                            root.menu-y = min(
+                                                self.absolute-position.y + self.mouse-y - root.absolute-position.y,
+                                                max(0px, root.height - (2 * 26px * Theme.ui-scale + 11px * Theme.ui-scale)),
+                                            );
+                                            row-menu.show();
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -177,6 +266,88 @@ export component DockerImagesPage inherits Rectangle {
 
         DockerListFooter {
             label: @tr("Total") + " " + root.rows.length + " " + @tr("images");
+        }
+    }
+
+    // 「+ 添加镜像」下拉：从 URL 拉取 / 导入本机文件。
+    add-menu := PopupWindow {
+        x: max(0px, root.width - Theme.sp-20 - 176px * Theme.ui-scale);
+        y: Theme.sp-16 + 32px * Theme.ui-zoom + 6px;
+        width: 176px * Theme.ui-scale;
+        height: 2 * 26px * Theme.ui-scale + Theme.sp-8 + 1px;
+        Rectangle {
+            background: Theme.bg-panel-solid;
+            border-radius: Theme.radius-sm;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            drop-shadow-blur: Theme.shadow-popup-blur;
+            drop-shadow-color: Theme.shadow-popup-color;
+            VerticalLayout {
+                padding: Theme.sp-4;
+                spacing: 1px;
+                ImageMenuItem {
+                    label: @tr("From URL");
+                    clicked => { add-menu.close(); root.add-url(); }
+                }
+                ImageMenuItem {
+                    label: @tr("Import image file");
+                    clicked => { add-menu.close(); root.add-import(); }
+                }
+            }
+        }
+    }
+
+    // 刷新右侧的「…」：清理未使用镜像（危险操作，弹窗二次确认）。
+    more-menu := PopupWindow {
+        x: max(0px, root.width - Theme.sp-20 - 196px * Theme.ui-scale);
+        y: Theme.sp-16 + 32px * Theme.ui-zoom + 6px;
+        width: 196px * Theme.ui-scale;
+        height: 26px * Theme.ui-scale + Theme.sp-8 + 1px;
+        Rectangle {
+            background: Theme.bg-panel-solid;
+            border-radius: Theme.radius-sm;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            drop-shadow-blur: Theme.shadow-popup-blur;
+            drop-shadow-color: Theme.shadow-popup-color;
+            VerticalLayout {
+                padding: Theme.sp-4;
+                spacing: 1px;
+                ImageMenuItem {
+                    label: @tr("Remove unused images");
+                    danger: true;
+                    clicked => { more-menu.close(); root.prune(); }
+                }
+            }
+        }
+    }
+
+    // 顶层行菜单：不放进 for 循环，避免每行各建一个弹层。
+    row-menu := PopupWindow {
+        x: root.menu-x;
+        y: root.menu-y;
+        width: root.menu-w;
+        height: 2 * 26px * Theme.ui-scale + Theme.sp-8 + 1px;
+        Rectangle {
+            background: Theme.bg-panel-solid;
+            border-radius: Theme.radius-sm;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            drop-shadow-blur: Theme.shadow-popup-blur;
+            drop-shadow-color: Theme.shadow-popup-color;
+            VerticalLayout {
+                padding: Theme.sp-4;
+                spacing: 1px;
+                ImageMenuItem {
+                    label: @tr("Export image");
+                    clicked => { row-menu.close(); root.export(root.menu-id); }
+                }
+                ImageMenuItem {
+                    label: @tr("Remove image");
+                    danger: true;
+                    clicked => { row-menu.close(); root.remove(root.menu-id); }
+                }
+            }
         }
     }
 

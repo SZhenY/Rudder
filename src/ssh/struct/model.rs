@@ -35,6 +35,11 @@ pub enum SessionCommand {
         password: Option<crate::config::Secret>,
         timeout: std::time::Duration,
         max_output_bytes: usize,
+        /// 可选增量输出：给了就边读边发，构建日志这类长输出才能实时显示。
+        stream: Option<tokio::sync::mpsc::UnboundedSender<Vec<u8>>>,
+        /// 打开通道后立即写入并 eof 的数据（`docker login --password-stdin`）。
+        /// 与 `password` 互斥：提权路径要等 sudo 提示再写。
+        stdin: Option<Vec<u8>>,
         reply: tokio::sync::oneshot::Sender<ExecResult>,
     },
     /// Gracefully disconnect and drop the session.
@@ -433,6 +438,32 @@ impl SessionHandle {
             password: None,
             timeout,
             max_output_bytes,
+            stream: None,
+            stdin: None,
+            reply,
+        });
+        rx
+    }
+
+    /// 带增量输出的 exec：读到的每一块原始字节都会即时发到 `stream`。
+    ///
+    /// 构建 / 拉镜像这类长输出用它，窗口能边跑边显示；`oneshot` 仍是最终结果。
+    pub fn exec_streaming(
+        &self,
+        command: String,
+        password: Option<crate::config::Secret>,
+        timeout: std::time::Duration,
+        max_output_bytes: usize,
+        stream: tokio::sync::mpsc::UnboundedSender<Vec<u8>>,
+    ) -> tokio::sync::oneshot::Receiver<ExecResult> {
+        let (reply, rx) = tokio::sync::oneshot::channel();
+        let _ = self.commands.send(SessionCommand::Exec {
+            command,
+            password,
+            timeout,
+            max_output_bytes,
+            stream: Some(stream),
+            stdin: None,
             reply,
         });
         rx
@@ -454,6 +485,32 @@ impl SessionHandle {
             password: Some(password),
             timeout,
             max_output_bytes,
+            stream: None,
+            stdin: None,
+            reply,
+        });
+        rx
+    }
+
+    /// 执行一条命令并把 `stdin` 写进通道（不经过 PTY 提示），读完即 eof。
+    ///
+    /// `docker login --password-stdin` 这类要 stdin 又不提权的命令用它：
+    /// 口令不进命令行、不进 shell history。提权另有 `exec_privileged`。
+    pub fn exec_with_stdin(
+        &self,
+        command: String,
+        stdin: Vec<u8>,
+        timeout: std::time::Duration,
+        max_output_bytes: usize,
+    ) -> tokio::sync::oneshot::Receiver<ExecResult> {
+        let (reply, rx) = tokio::sync::oneshot::channel();
+        let _ = self.commands.send(SessionCommand::Exec {
+            command,
+            password: None,
+            timeout,
+            max_output_bytes,
+            stream: None,
+            stdin: Some(stdin),
             reply,
         });
         rx

@@ -1116,3 +1116,296 @@ msgstr "创建时间"
 msgid "Tag"
 msgstr "标签"
 
+
+# Docker 网络页（列表详情 + 新增网络弹窗）
+
+msgid "Subnet"
+msgstr "子网"
+
+msgid "Gateway"
+msgstr "网关"
+
+msgid "IPv6"
+msgstr "IPv6"
+
+msgid "Enabled"
+msgstr "已启用"
+
+msgid "Disabled"
+msgstr "已禁用"
+
+msgid "Delete network"
+msgstr "删除网络"
+
+msgid "Remove network?"
+msgstr "删除网络？"
+
+msgid "Network name"
+msgstr "网络名称"
+
+msgid "Parent interface"
+msgstr "父接口"
+
+msgid "Ipvlan mode"
+msgstr "运行模式"
+
+msgid "IP range"
+msgstr "IP 范围"
+
+msgid "Enable IPv6"
+msgstr "启用 IPv6"
+
+msgid "Add network"
+msgstr "添加网络"
+
+msgid "Creating…"
+msgstr "正在创建…"
+
+msgid "Please enter a network name"
+msgstr "请输入网络名称"
+
+msgid "Please enter a subnet"
+msgstr "请输入子网"
+
+msgid "Please enter a gateway"
+msgstr "请输入网关"
+
+msgid "Please enter an IP range"
+msgstr "请输入 IP 范围"
+
+msgid "Subnet and gateway can be left empty."
+msgstr "子网与网关可留空。"
+
+msgid "This cannot be undone. If containers are still attached, disconnect them first."
+msgstr "删除后无法恢复。若仍有容器连接，请先断开。"
+
+# Docker 新建网络弹窗（四段 IP 输入 + 实时校验）
+
+msgid "Start IP"
+msgstr "起始 IP"
+
+msgid "End IP"
+msgstr "结束 IP"
+
+msgid "Prefix"
+msgstr "前缀"
+
+msgid "Each part must be 0–255"
+msgstr "每段必须是 0–255"
+
+msgid "Prefix must be 1–32"
+msgstr "前缀需为 1–32"
+
+msgid "Please enter a prefix"
+msgstr "请填写前缀"
+
+msgid "Fill in all four parts"
+msgstr "请填写完整四段"
+
+msgid "e.g. app-net"
+msgstr "例：app-net"
+
+msgid "e.g. eth0"
+msgstr "例：eth0"
+
+msgid "Use 2–128 characters"
+msgstr "名称需为 2–128 个字符"
+
+msgid "Fill in both the start and end IP"
+msgstr "请同时填写起始与结束 IP"
+
+msgid "The start IP must not be greater than the end IP"
+msgstr "起始 IP 不能大于结束 IP"
+
+msgid "The start and end must form one complete subnet block (e.g. .0–.255)"
+msgstr "起止 IP 必须构成一个完整网段（如 .0–.255）"
+
+msgid "The subnet must be a network address"
+msgstr "子网地址必须是网络地址（主机位为 0）"
+
+msgid "The gateway must be inside the subnet"
+msgstr "网关必须位于子网内"
+
+msgid "The IP range must be inside the subnet"
+msgstr "IP 范围必须位于子网内"
+
+msgid "An IP range requires a subnet"
+msgstr "IP 范围需要同时填写子网"
+
+msgid "Subnet, gateway and IP range can be left empty."
+msgstr "子网、网关与 IP 范围可留空。"
+
+# Docker 网络分配池（起始 IP + 池前缀）
+
+msgid "Pool prefix"
+msgstr "池前缀"
+
+msgid "Pool"
+msgstr "分配池"
+
+msgid "An IP pool requires a subnet"
+msgstr "IP 池需要同时填写子网"
+
+msgid "The pool prefix must be ≥ the subnet prefix"
+msgstr "池前缀不能小于子网前缀"
+
+msgid "The start IP must be aligned to the pool size"
+msgstr "起始 IP 必须按池大小对齐（如 /25 只能从 .0 或 .128 开始）"
+
+msgid "The pool must be inside the subnet"
+msgstr "IP 池必须位于子网内"
+
+msgid "Fill in both the start IP and the pool prefix"
+msgstr "请同时填写起始 IP 与池前缀"
+
+msgid "Subnet, gateway and IP pool can be left empty."
+msgstr "子网、网关与 IP 池可留空。"
+
+# Docker Compose 页（列表操作 + 新建项目弹窗 + 详情）
+
+msgid "Details"
+msgstr "详情"
+
+msgid "Delete project"
+msgstr "删除项目"
+
+msgid "Delete project?"
+msgstr "删除项目？"
+
+msgid "Project name"
+msgstr "项目名称"
+
+msgid "Source"
+msgstr "来源"
+
+msgid "Upload docker-compose.yml"
+msgstr "上传 docker-compose.yml"
+
+msgid "Create docker-compose.yml"
+msgstr "创建 docker-compose.yml"
+
+msgid "No file selected"
+msgstr "未选择文件"
+
+msgid "Select file"
+msgstr "选择文件"
+
+msgid "Start after creation"
+msgstr "创建后立即启动"
+
+msgid "Service"
+msgstr "服务"
+
+msgid "State"
+msgstr "状态"
+
+msgid "No containers in this project"
+msgstr "该项目没有容器"
+
+msgid "Only .yml / .yaml, up to 1MB"
+msgstr "仅支持 .yml / .yaml，最大 1MB"
+
+msgid "e.g. myapp"
+msgstr "例：myapp"
+
+msgid "e.g. /opt/myapp"
+msgstr "例：/opt/myapp"
+
+msgid "The file is written to <path>/docker-compose.yml; an existing file is overwritten"
+msgstr "文件将写入 <路径>/docker-compose.yml，同名文件会被覆盖"
+
+msgid "Lowercase letters, digits, \"-\" and \"_\" only"
+msgstr "只能使用小写字母、数字、\"-\" 与 \"_\""
+
+msgid "This stops and removes the containers and networks of this project and deletes its docker-compose.yml. Volumes are kept."
+msgstr "会停止并移除该项目的容器与网络，并删除其 docker-compose.yml；数据卷保留。"
+
+msgid "Compose file"
+msgstr "配置文件"
+
+msgid "From URL"
+msgstr "从 URL 添加"
+
+msgid "Import image file"
+msgstr "导入镜像文件"
+
+msgid "Remove unused images"
+msgstr "删除未使用的镜像"
+
+msgid "Export image"
+msgstr "导出镜像"
+
+msgid "Remove image"
+msgstr "删除镜像"
+
+msgid "Add image from URL"
+msgstr "从 URL 添加镜像"
+
+msgid "e.g. nginx, redis:7, or a Docker Hub page URL"
+msgstr "如 nginx、redis:7，或 Docker Hub 页面地址"
+
+msgid "User (optional)"
+msgstr "用户（选填）"
+
+msgid "registry user"
+msgstr "仓库用户名"
+
+msgid "Password (optional)"
+msgstr "密码（选填）"
+
+msgid "password"
+msgstr "密码"
+
+msgid "Keep login after pulling (for repeated private pulls)"
+msgstr "拉取后保持登录（便于连续拉取私有仓库）"
+
+msgid "Fill in both the user name and the password"
+msgstr "用户名和密码需要同时填写"
+
+msgid "Credentials are only used for this pull; by default they are removed afterwards"
+msgstr "凭据仅用于本次拉取，默认拉完即清除"
+
+msgid "Pull"
+msgstr "拉取"
+
+msgid "Pulling…"
+msgstr "拉取中…"
+
+msgid "Only .tar / .tar.gz / .tgz / .tar.zst, up to 8GB"
+msgstr "仅支持 .tar / .tar.gz / .tgz / .tar.zst，最大 8GB"
+
+msgid "Choose file"
+msgstr "选择文件"
+
+msgid "The archive is uploaded to /tmp, loaded, then deleted"
+msgstr "归档先上传到 /tmp，导入完成后自动删除"
+
+msgid "Importing…"
+msgstr "导入中…"
+
+msgid "Import"
+msgstr "导入"
+
+msgid "Remove unused images?"
+msgstr "删除未使用的镜像？"
+
+msgid "This removes every image not used by any container, including tagged ones. This cannot be undone."
+msgstr "这会删除所有未被任何容器使用的镜像（包括已打标签的），且不可恢复。"
+
+msgid "Images in use by containers will be skipped"
+msgstr "被容器使用的镜像会被跳过"
+
+msgid "I understand"
+msgstr "我已知晓"
+
+msgid "Removing…"
+msgstr "删除中…"
+
+msgid "Remove image?"
+msgstr "删除镜像？"
+
+msgid "Containers that still use this image keep running, but the image can no longer be restored from the host."
+msgstr "仍在使用该镜像的容器会继续运行，但镜像将无法从主机恢复。"
+
+msgid "Nothing can be removed right now"
+msgstr "当前没有可清理的镜像"

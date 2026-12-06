@@ -1,0 +1,449 @@
+//! 新增网络弹窗。
+//!
+//! 字段按参考图排版，但按 Docker 语义映射：
+//! - 「网络连接」→ 父接口（`--opt parent=`），候选来自远端 `/sys/class/net`；
+//! - 「运行模式」只对 ipvlan 提供（`-o ipvlan_mode=l2|l3`），macvlan 没有这个参数；
+//! - 子网 / 网关留空即由 Docker 自动分配（分配池固定为整个子网）。
+//!
+//! 两个 IP 字段都是四段输入（`Ipv4Field`）：子网为「四段 + /前缀」，网关为四段。
+//! 不再提供「起止 IP / 池前缀」——Docker 的 `--ip-range` 只接受 CIDR，任意起止
+//! 区间无法表达；要缩小分配范围，直接把子网定小（如用 /25）即可。
+//!
+//! 只有名称是必填；macvlan / ipvlan 还必须选父接口（否则 docker 必然报错）。
+//!
+//! 面板为实心（`bg-panel-solid`）且按住标题栏可拖动 —— 壁纸开到最透时也不透下层。
+
+import { Theme, AnimationSettings } from "../theme.slint";
+import { IconText } from "../components/text.slint";
+import { GhostButton, LabeledInput } from "../widgets.slint";
+import { StateSurface } from "../components/interactive.slint";
+import { ComboBox } from "std-widgets.slint";
+import { Ipv4Field, IpRules } from "ipv4_field.slint";
+
+component DriverRadio inherits Rectangle {
+    in property <string> label;
+    in property <bool> checked: false;
+    callback clicked();
+
+    height: 24px * Theme.ui-zoom;
+    width: radio-layout.preferred-width;
+    background: transparent;
+
+    radio-layout := HorizontalLayout {
+        spacing: Theme.sp-6;
+        // 14px 圆点是固定高，交叉轴默认 stretch 会把它顶到行首（圆心偏上 5px）。
+        cross-axis-alignment: center;
+        Rectangle {
+            width: 14px * Theme.ui-zoom;
+            height: 14px * Theme.ui-zoom;
+            border-radius: 7px * Theme.ui-zoom;
+            border-width: root.checked ? 4px * Theme.ui-zoom : 1px;
+            border-color: root.checked ? Theme.accent : Theme.border-strong;
+            background: Theme.bg-control-solid;
+            animate border-color {
+                duration: AnimationSettings.enter-state();
+                easing: AnimationSettings.e-enter();
+                enabled: AnimationSettings.enabled;
+            }
+        }
+        Text {
+            text: root.label;
+            font-size: Theme.fs-sm;
+            color: root.checked ? Theme.text-primary : Theme.text-secondary;
+            vertical-alignment: center;
+        }
+    }
+
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component CheckRow inherits Rectangle {
+    in property <string> label;
+    in property <bool> checked: false;
+    in property <bool> interactive: true;
+    callback toggled(bool);
+
+    height: 24px * Theme.ui-zoom;
+    width: check-layout.preferred-width;
+    opacity: root.interactive ? 1 : 0.5;
+    background: transparent;
+
+    check-layout := HorizontalLayout {
+        spacing: Theme.sp-8;
+        // 同上：勾选框固定 14px，必须显式居中。
+        cross-axis-alignment: center;
+        Rectangle {
+            width: 14px * Theme.ui-zoom;
+            height: 14px * Theme.ui-zoom;
+            border-radius: Theme.radius-xs;
+            border-width: 1px;
+            border-color: root.checked ? Theme.accent : Theme.border-strong;
+            background: root.checked ? Theme.accent : Theme.bg-control-solid;
+            if root.checked : IconText {
+                text: "\u{E5CA}";
+                font-size: 11px * Theme.ui-zoom;
+                color: #ffffff;
+                centered: true;
+            }
+            animate border-color {
+                duration: AnimationSettings.enter-state();
+                easing: AnimationSettings.e-enter();
+                enabled: AnimationSettings.enabled;
+            }
+        }
+        Text {
+            text: root.label;
+            font-size: Theme.fs-sm;
+            color: Theme.text-secondary;
+            vertical-alignment: center;
+        }
+    }
+
+    TouchArea {
+        enabled: root.interactive;
+        mouse-cursor: pointer;
+        clicked => { root.toggled(!root.checked); }
+    }
+}
+
+export component DockerNetworkDialog inherits Rectangle {
+    in property <bool> creating: false;
+    in property <string> error-text;
+    /// 远端网卡候选；为空时父接口退化为手输。
+    in property <[string]> parents;
+
+    callback create(
+        string /* name */,
+        string /* driver */,
+        string /* parent */,
+        string /* mode */,
+        string /* subnet */,
+        string /* gateway */,
+        bool /* ipv6 */
+    );
+    callback dismiss();
+
+    private property <string> draft-name: "";
+    private property <string> draft-driver: "bridge";
+    private property <string> draft-parent: "";
+    private property <string> draft-mode: "l2";
+    private property <bool> draft-ipv6: false;
+
+    private property <bool> needs-parent: root.draft-driver == "macvlan" || root.draft-driver == "ipvlan";
+    private property <bool> needs-mode: root.draft-driver == "ipvlan";
+
+    // --- 拖动状态：只写 drag-x / drag-y，卡片位置仍是「居中 + 偏移」的纯绑定 ---
+    private property <length> drag-x: 0px;
+    private property <length> drag-y: 0px;
+    private property <bool> dragging: false;
+    private property <length> grab-x;
+    private property <length> grab-y;
+    private property <length> base-x;
+    private property <length> base-y;
+    // IP 行两列之间的间隔：沿用原来 space-evenly 的等分值（卡片内容宽 - 两框）/ 3。
+    // 整组左对齐其它行，所以左侧不再留这份空白。
+    private property <length> ip-gap:
+        max(0px, (600px * Theme.ui-zoom - 2 * Theme.sp-20 - 2 * 200px * Theme.ui-zoom) / 3);
+    private property <length> slack-x: max(0px, (root.width - card.width) / 2);
+    private property <length> slack-y: max(0px, (root.height - card.height) / 2);
+
+    background: #00000066;
+
+    // 遮罩点击关窗（creating 时禁用）。
+    TouchArea {
+        enabled: !root.creating;
+        clicked => { root.dismiss(); }
+    }
+
+    card := Rectangle {
+        width: 600px * Theme.ui-zoom;
+        height: layout.preferred-height + 2px;
+        // clamp(value, min, max)：偏移量被限制在 ±slack，拖不出页面。
+        x: clamp((root.width - self.width) / 2 + root.drag-x, 0px, max(0px, root.width - self.width));
+        y: clamp((root.height - self.height) / 2 + root.drag-y, 0px, max(0px, root.height - self.height));
+        // 实心面：壁纸再透也不透下层。
+        background: Theme.bg-panel-solid;
+        border-radius: Theme.radius-lg;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        drop-shadow-blur: Theme.card-shadow-blur;
+        drop-shadow-color: Theme.card-shadow-color;
+
+        // 吞掉卡片内的点击，避免穿透到遮罩关窗。
+        TouchArea { width: 100%; height: 100%; }
+
+        // 标题栏拖动条：声明在 layout 之前 → 位于关闭按钮之下，✕ 仍可点。
+        drag-ta := TouchArea {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: Theme.sp-20 + max(24px * Theme.ui-zoom, Theme.fs-xl * 1.3);
+            mouse-cursor: move;
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.down) {
+                    root.dragging = true;
+                    root.base-x = root.drag-x;
+                    root.base-y = root.drag-y;
+                    root.grab-x = self.absolute-position.x + self.mouse-x;
+                    root.grab-y = self.absolute-position.y + self.mouse-y;
+                } else if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
+                    // cancel 必须处理：指针在窗外释放时只会来 cancel，
+                    // 漏掉会让 dragging 永远为 true，之后鼠标划过就跟着跑。
+                    root.dragging = false;
+                }
+            }
+            moved => {
+                if (root.dragging) {
+                    root.drag-x = clamp(
+                        root.base-x + (self.absolute-position.x + self.mouse-x - root.grab-x),
+                        -root.slack-x, root.slack-x);
+                    root.drag-y = clamp(
+                        root.base-y + (self.absolute-position.y + self.mouse-y - root.grab-y),
+                        -root.slack-y, root.slack-y);
+                }
+            }
+        }
+
+        layout := VerticalLayout {
+            padding: Theme.sp-20;
+            spacing: Theme.sp-10;
+
+            HorizontalLayout {
+                spacing: Theme.sp-8;
+                Text {
+                    text: @tr("Add network");
+                    font-size: Theme.fs-xl;
+                    font-weight: 600;
+                    color: Theme.text-primary;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                close-hit := Rectangle {
+                    width: 24px * Theme.ui-zoom;
+                    height: 24px * Theme.ui-zoom;
+                    border-radius: Theme.radius-sm;
+                    background: close-ta.has-hover ? Theme.state-hover : transparent;
+                    IconText {
+                        text: "\u{E5CD}";
+                        font-size: 15px * Theme.ui-zoom;
+                        color: Theme.text-secondary;
+                        centered: true;
+                    }
+                    close-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        enabled: !root.creating;
+                        clicked => { root.dismiss(); }
+                    }
+                }
+            }
+
+            LabeledInput {
+                label: @tr("Network name");
+                placeholder: @tr("e.g. app-net");
+                value <=> root.draft-name;
+                auto-focus: true;
+                input-background: Theme.bg-control-solid;
+                invalid: root.name-invalid;
+                hint: root.name-hint;
+            }
+
+            VerticalLayout {
+                spacing: Theme.sp-6;
+                Text {
+                    text: @tr("Driver");
+                    font-size: Theme.fs-xs;
+                    color: Theme.text-secondary;
+                }
+                HorizontalLayout {
+                    spacing: Theme.sp-16;
+                    DriverRadio {
+                        label: "Bridge";
+                        checked: root.draft-driver == "bridge";
+                        clicked => { root.draft-driver = "bridge"; }
+                    }
+                    DriverRadio {
+                        label: "Macvlan";
+                        checked: root.draft-driver == "macvlan";
+                        clicked => { root.draft-driver = "macvlan"; }
+                    }
+                    DriverRadio {
+                        label: "IPvlan";
+                        checked: root.draft-driver == "ipvlan";
+                        clicked => { root.draft-driver = "ipvlan"; }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+            }
+
+            // 父接口 / 运行模式同排：两者互斥（模式只在 ipvlan 出现），
+            // 同时出现时各占一半，只有一项时占满整行。
+            HorizontalLayout {
+                spacing: Theme.sp-12;
+
+                if root.needs-parent : VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: Theme.sp-4;
+                    Text {
+                        text: @tr("Parent interface");
+                        font-size: Theme.fs-xs;
+                        color: Theme.text-secondary;
+                    }
+                    if root.parents.length > 0 : ComboBox {
+                        height: 32px * Theme.ui-scale;
+                        model: root.parents;
+                        current-value: root.draft-parent;
+                        selected(value) => { root.draft-parent = value; }
+                    }
+                    if root.parents.length == 0 : LabeledInput {
+                        label: "";
+                        placeholder: @tr("e.g. eth0");
+                        value <=> root.draft-parent;
+                        input-background: Theme.bg-control-solid;
+                    }
+                }
+
+                if root.needs-mode : VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: Theme.sp-4;
+                    Text {
+                        text: @tr("Ipvlan mode");
+                        font-size: Theme.fs-xs;
+                        color: Theme.text-secondary;
+                    }
+                    ComboBox {
+                        height: 32px * Theme.ui-scale;
+                        model: ["l2", "l3"];
+                        current-value: root.draft-mode;
+                        selected(value) => { root.draft-mode = value; }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                // 整组与其它元素左对齐；两列之间保持原来的等分间隔。
+                alignment: start;
+                spacing: root.ip-gap;
+
+                subnet-f := Ipv4Field {
+                    min-width: 200px * Theme.ui-zoom;
+                    preferred-width: 200px * Theme.ui-zoom;
+                    max-width: 200px * Theme.ui-zoom;
+                    label: @tr("Subnet");
+                    show-prefix: true;
+                    octet-hints: ["10", "0", "0", "0"];
+                    prefix-hint: "24";
+                }
+                gateway-f := Ipv4Field {
+                    min-width: 200px * Theme.ui-zoom;
+                    preferred-width: 200px * Theme.ui-zoom;
+                    max-width: 200px * Theme.ui-zoom;
+                    label: @tr("Gateway");
+                    octet-hints: ["172", "18", "0", "1"];
+                }
+            }
+
+            CheckRow {
+                label: @tr("Enable IPv6");
+                checked: root.draft-ipv6;
+                toggled(on) => { root.draft-ipv6 = on; }
+            }
+
+            // 常驻 18px 提示行：跨字段错误 > 默认说明，高度固定 → 输入时卡片不抖。
+            Rectangle {
+                height: 18px * Theme.ui-zoom;
+                background: transparent;
+                Text {
+                    text: root.line-text;
+                    color: root.cross-problem != "" ? Theme.danger : Theme.text-muted;
+                    font-size: Theme.fs-xs;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+
+            if root.error-text != "" : Text {
+                text: root.error-text;
+                font-size: Theme.fs-xs;
+                color: Theme.danger;
+                wrap: word-wrap;
+            }
+
+            HorizontalLayout {
+                alignment: end;
+                spacing: Theme.sp-8;
+
+                GhostButton {
+                    text: @tr("Cancel");
+                    clicked => { if (!root.creating) { root.dismiss(); } }
+                }
+                StateSurface {
+                    width: 96px * Theme.ui-zoom;
+                    height: 30px * Theme.ui-zoom;
+                    radius: Theme.radius-sm;
+                    outlined: true;
+                    interactive: root.can-create;
+                    opacity: root.can-create ? 1 : 0.5;
+                    clicked => {
+                        root.create(
+                            root.draft-name,
+                            root.draft-driver,
+                            // 只有 macvlan / ipvlan 才下发父接口，其它驱动带上是非法参数。
+                            root.needs-parent ? root.draft-parent : "",
+                            // 只有 ipvlan 有运行模式；bridge / macvlan 带上会被 docker 拒绝。
+                            root.needs-mode ? root.draft-mode : "",
+                            subnet-f.value,
+                            gateway-f.value,
+                            root.draft-ipv6
+                        );
+                    }
+                    Text {
+                        text: root.creating ? @tr("Creating…") : @tr("Create");
+                        font-size: Theme.fs-sm;
+                        color: Theme.accent;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+
+    // --- 校验：红 = 确定非法，灰 = 还没填完，整组为空不提示 ---
+    private property <int> name-len: root.draft-name.character-count;
+    private property <bool> name-invalid: root.name-len > 128;
+    private property <string> name-hint: (root.draft-name != "" && root.name-len < 2)
+        ? @tr("Use 2–128 characters") : "";
+
+    /// 跨字段规则：按优先级返回第一条；文案与 Rust 侧 `create_network` 逐字一致。
+    pure function net-problem() -> string {
+        if (!gateway-f.empty && subnet-f.empty) {
+            return @tr("A gateway requires a subnet");
+        }
+        if (!subnet-f.empty && subnet-f.valid && !IpRules.aligned(subnet-f.address, subnet-f.prefix)) {
+            return @tr("The subnet must be a network address");
+        }
+        if (!subnet-f.empty && subnet-f.valid && !gateway-f.empty && gateway-f.valid
+            && !IpRules.inside(subnet-f.address, subnet-f.prefix, gateway-f.address)) {
+            return @tr("The gateway must be inside the subnet");
+        }
+        return "";
+    }
+
+    private property <string> cross-problem: root.net-problem();
+    private property <string> line-text: root.cross-problem != ""
+        ? root.cross-problem
+        : @tr("Subnet and gateway can be left empty.");
+
+    // 每个字段要么留空要么完整合法：半填状态不允许提交（否则会被当成留空丢掉）。
+    private property <bool> fields-ok: subnet-f.valid && gateway-f.valid
+        && !(root.draft-name != "" && root.name-len < 2) && !root.name-invalid;
+
+    private property <bool> can-create: root.fields-ok
+        && root.cross-problem == ""
+        && root.draft-name != ""
+        && (!root.needs-parent || root.draft-parent != "")
+        && !root.creating;
+}

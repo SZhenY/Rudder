@@ -122,6 +122,18 @@ pub enum SftpCommand {
         mode: u32,
         reply: oneshot::Sender<Result<(), String>>,
     },
+    /// 精确路径传输（上传 / 下载）+ 进度事件 + 一次性回执。
+    ///
+    /// 与 MCP 那两个的区别：目标点写死成完整文件路径（不是目录）、不吃 64MB
+    /// 上限，供 docker 镜像导入导出这类大文件使用；`id` 由调用方给，便于在
+    /// 全局传输列表里按前缀认出「这条是我发的」。
+    TransferExact {
+        local: PathBuf,
+        remote: String,
+        upload: bool,
+        id: String,
+        reply: oneshot::Sender<Result<u64, String>>,
+    },
     Close,
 }
 

@@ -1132,5 +1132,196 @@
             "idempotentHint": false,
             "openWorldHint": true
         }
+    },
+    {
+        "name": "docker_list_images",
+        "description": "List local images on one SSH host, with sizes and whether a running container uses each one.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "host": {
+                    "type": "string",
+                    "description": "user@host of a live SSH tab; use this or tab_id."
+                },
+                "tab_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Live SSH tab id; alternative to host."
+                }
+            },
+            "required": [],
+            "additionalProperties": false
+        },
+        "annotations": {
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true
+        }
+    },
+    {
+        "name": "docker_pull_image",
+        "description": "Pull an image from a registry (Docker Hub page URLs are accepted; a missing tag becomes :latest). Credentials are not supported over MCP.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "host": {
+                    "type": "string",
+                    "description": "user@host of a live SSH tab; use this or tab_id."
+                },
+                "tab_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Live SSH tab id; alternative to host."
+                },
+                "image": {
+                    "type": "string",
+                    "minLength": 1
+                }
+            },
+            "required": [
+                "image"
+            ],
+            "additionalProperties": false
+        },
+        "annotations": {
+            "readOnlyHint": false,
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": true
+        }
+    },
+    {
+        "name": "docker_remove_image",
+        "description": "Remove a local image. force also removes images still referenced by a stopped container.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "host": {
+                    "type": "string",
+                    "description": "user@host of a live SSH tab; use this or tab_id."
+                },
+                "tab_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Live SSH tab id; alternative to host."
+                },
+                "image_id": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "force": {
+                    "type": "boolean",
+                    "default": false
+                }
+            },
+            "required": [
+                "image_id"
+            ],
+            "additionalProperties": false
+        },
+        "annotations": {
+            "readOnlyHint": false,
+            "destructiveHint": true,
+            "idempotentHint": false,
+            "openWorldHint": true
+        }
+    },
+    {
+        "name": "docker_prune_images",
+        "description": "Remove every image not used by any container (docker image prune -a -f), including tagged ones. Irreversible.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "host": {
+                    "type": "string",
+                    "description": "user@host of a live SSH tab; use this or tab_id."
+                },
+                "tab_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Live SSH tab id; alternative to host."
+                }
+            },
+            "required": [],
+            "additionalProperties": false
+        },
+        "annotations": {
+            "readOnlyHint": false,
+            "destructiveHint": true,
+            "idempotentHint": false,
+            "openWorldHint": true
+        }
+    },
+    {
+        "name": "docker_save_image",
+        "description": "Save an image to a tar archive on the remote host (docker save -o).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "host": {
+                    "type": "string",
+                    "description": "user@host of a live SSH tab; use this or tab_id."
+                },
+                "tab_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Live SSH tab id; alternative to host."
+                },
+                "image_id": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "path": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Absolute remote path, e.g. /tmp/app.tar"
+                }
+            },
+            "required": [
+                "image_id",
+                "path"
+            ],
+            "additionalProperties": false
+        },
+        "annotations": {
+            "readOnlyHint": false,
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": true
+        }
+    },
+    {
+        "name": "docker_load_image",
+        "description": "Load an image from a tar archive that already exists on the remote host (docker load -i).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "host": {
+                    "type": "string",
+                    "description": "user@host of a live SSH tab; use this or tab_id."
+                },
+                "tab_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Live SSH tab id; alternative to host."
+                },
+                "path": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Absolute remote path of the archive"
+                }
+            },
+            "required": [
+                "path"
+            ],
+            "additionalProperties": false
+        },
+        "annotations": {
+            "readOnlyHint": false,
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": true
+        }
     }
 ]

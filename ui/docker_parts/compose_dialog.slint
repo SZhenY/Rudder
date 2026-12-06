@@ -1,0 +1,339 @@
+//! 新建 Compose 项目弹窗。
+//!
+//! 来源二选一（互斥渲染，不是下拉 + 两个框并存）：
+//! - 「上传」→ 只出现文件选择行，YAML 编辑区不存在；
+//! - 「创建」→ 只出现 YAML 编辑区，文件行不存在。
+//!
+//! 两态共用同一个固定高（200px）的输入区容器，切换时弹窗高度不变，
+//! 下面的「创建后立即启动」与底部按钮不会上下位移。两侧草稿各自保留。
+//!
+//! 卡片为实心面（`bg-panel-solid`）：壁纸半透明时也不透出后面的列表。
+
+import { Theme } from "../theme.slint";
+import { IconText } from "../components/text.slint";
+import { StateSurface } from "../components/interactive.slint";
+import { ScrollView } from "std-widgets.slint";
+import { GhostButton, LabeledInput } from "../widgets.slint";
+import { SegOption } from "../dialog_fields.slint";
+
+component CheckRow inherits Rectangle {
+    in-out property <bool> checked: false;
+    in property <string> text;
+    /// 校验中禁止改动。
+    in property <bool> interactive: true;
+
+    height: 20px * Theme.ui-scale;
+    background: transparent;
+
+    HorizontalLayout {
+        spacing: Theme.sp-8;
+        cross-axis-alignment: center;
+
+        Rectangle {
+            width: 14px * Theme.ui-scale;
+            height: 14px * Theme.ui-scale;
+            border-radius: 3px * Theme.ui-scale;
+            border-width: 1px;
+            border-color: root.checked ? Theme.accent : Theme.border-strong;
+            background: Theme.bg-control-solid;
+            IconText {
+                text: "\u{E5CA}";
+                font-size: 11px * Theme.ui-scale;
+                color: Theme.accent;
+                centered: true;
+                visible: root.checked;
+            }
+        }
+        Text {
+            text: root.text;
+            font-size: Theme.fs-sm;
+            color: Theme.text-secondary;
+            vertical-alignment: center;
+        }
+    }
+
+    TouchArea {
+        enabled: root.interactive;
+        mouse-cursor: pointer;
+        clicked => { root.checked = !root.checked; }
+    }
+}
+
+export component DockerComposeDialog inherits Rectangle {
+    in property <bool> open: false;
+    in property <bool> creating: false;
+    in property <string> error-text;
+    /// 「上传」侧选好的本地文件（Rust 侧用 rfd 选完回填）。
+    in property <string> file-path;
+
+    callback create(
+        string /* name */,
+        string /* dir */,
+        string /* source: upload | create */,
+        string /* local file */,
+        string /* yaml */,
+        bool /* start after creation */
+    );
+    callback dismiss();
+    callback pick-file();
+
+    private property <string> draft-name: "";
+    private property <string> draft-dir: "";
+    private property <string> draft-source: "create";
+    private property <bool> draft-start: false;
+    // 两侧草稿各自保留：切走再切回内容还在。
+    private property <string> draft-yaml:
+        "services:\n  app:\n    image: nginx:alpine\n    ports:\n      - \"8080:80\"\n";
+
+    private property <bool> uploading: root.draft-source == "upload";
+    private property <bool> name-bad: root.draft-name != ""
+        && (root.draft-name.character-count > 63 || root.draft-name.to-lowercase() != root.draft-name);
+    private property <bool> name-ok: root.draft-name != "" && !root.name-bad;
+    private property <bool> content-ok: root.uploading
+        ? root.file-path != ""
+        : root.draft-yaml.character-count > 0;
+    // 路径也得先填：空路径提交只会被后端打回，不如直接禁用。
+    private property <bool> can-create: root.name-ok && root.content-ok
+        && root.draft-dir != "" && !root.creating;
+
+    // --- 拖动：位置是「居中 + 偏移」的纯绑定，clamp 限制在页面内 ---
+    private property <length> drag-x: 0px;
+    private property <length> drag-y: 0px;
+    private property <bool> dragging: false;
+    private property <length> grab-x;
+    private property <length> grab-y;
+    private property <length> base-x;
+    private property <length> base-y;
+    private property <length> slack-x: max(0px, (root.width - card.width) / 2);
+    private property <length> slack-y: max(0px, (root.height - card.height) / 2);
+
+    visible: self.open;
+    background: #00000066;
+
+    TouchArea {
+        enabled: !root.creating;
+        clicked => { root.dismiss(); }
+    }
+
+    card := Rectangle {
+        width: 520px * Theme.ui-zoom;
+        height: layout.preferred-height + 2px;
+        x: clamp((root.width - self.width) / 2 + root.drag-x, 0px, max(0px, root.width - self.width));
+        y: clamp((root.height - self.height) / 2 + root.drag-y, 0px, max(0px, root.height - self.height));
+        background: Theme.bg-panel-solid;
+        border-radius: Theme.radius-lg;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        drop-shadow-blur: Theme.card-shadow-blur;
+        drop-shadow-color: Theme.card-shadow-color;
+
+        TouchArea { width: 100%; height: 100%; }
+
+        // 标题栏拖动条：声明在 layout 之前，✕ 按钮仍在上面。
+        TouchArea {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: Theme.sp-20 + max(24px * Theme.ui-zoom, Theme.fs-xl * 1.3);
+            mouse-cursor: move;
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.down) {
+                    root.dragging = true;
+                    root.base-x = root.drag-x;
+                    root.base-y = root.drag-y;
+                    root.grab-x = self.absolute-position.x + self.mouse-x;
+                    root.grab-y = self.absolute-position.y + self.mouse-y;
+                } else if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
+                    // cancel 必须处理：指针在窗外释放只会来 cancel。
+                    root.dragging = false;
+                }
+            }
+            moved => {
+                if (root.dragging) {
+                    root.drag-x = clamp(
+                        root.base-x + (self.absolute-position.x + self.mouse-x - root.grab-x),
+                        -root.slack-x, root.slack-x);
+                    root.drag-y = clamp(
+                        root.base-y + (self.absolute-position.y + self.mouse-y - root.grab-y),
+                        -root.slack-y, root.slack-y);
+                }
+            }
+        }
+
+        layout := VerticalLayout {
+            padding: Theme.sp-20;
+            spacing: Theme.sp-10;
+
+            // 标题
+            HorizontalLayout {
+                spacing: Theme.sp-8;
+                Text {
+                    text: @tr("New project");
+                    font-size: Theme.fs-xl;
+                    font-weight: 600;
+                    color: Theme.text-primary;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                close-btn := Rectangle {
+                    width: 24px * Theme.ui-zoom;
+                    height: 24px * Theme.ui-zoom;
+                    border-radius: Theme.radius-sm;
+                    background: close-ta.has-hover ? Theme.state-hover : transparent;
+                    IconText { text: "\u{E5CD}"; font-size: 13px * Theme.ui-zoom; color: Theme.text-secondary; centered: true; }
+                    close-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        enabled: !root.creating;
+                        clicked => { root.dismiss(); }
+                    }
+                }
+            }
+
+            LabeledInput {
+                label: @tr("Project name");
+                placeholder: @tr("e.g. myapp");
+                value <=> root.draft-name;
+                invalid: root.name-bad;
+                hint: root.name-bad ? @tr("Lowercase letters, digits, \"-\" and \"_\" only") : "";
+                auto-focus: true;
+            }
+
+            LabeledInput {
+                label: @tr("Path");
+                placeholder: @tr("e.g. /opt/myapp");
+                value <=> root.draft-dir;
+            }
+
+            // 来源：二选一分段，选中哪个只渲染哪一个输入区。
+            VerticalLayout {
+                spacing: Theme.sp-4;
+                Text { text: @tr("Source"); font-size: Theme.fs-sm; color: Theme.text-secondary; }
+                HorizontalLayout {
+                    spacing: Theme.sp-6;
+                    SegOption {
+                        label: @tr("Upload docker-compose.yml");
+                        active: root.uploading;
+                        clicked => { root.draft-source = "upload"; }
+                    }
+                    SegOption {
+                        label: @tr("Create docker-compose.yml");
+                        active: !root.uploading;
+                        clicked => { root.draft-source = "create"; }
+                    }
+                }
+            }
+
+            // 固定高的输入区：两态共用，切换不改变弹窗高度。
+            Rectangle {
+                height: 200px * Theme.ui-scale;
+                border-radius: Theme.radius-sm;
+                border-width: 1px;
+                border-color: Theme.border-subtle;
+                background: Theme.bg-panel;
+
+                // --- 上传态：只有文件选择行 ---
+                if root.uploading : VerticalLayout {
+                    alignment: center;
+                    spacing: Theme.sp-8;
+                    Text {
+                        text: root.file-path == "" ? @tr("No file selected") : root.file-path;
+                        font-size: Theme.fs-sm;
+                        color: root.file-path == "" ? Theme.text-muted : Theme.text-primary;
+                        horizontal-alignment: center;
+                        overflow: elide;
+                        max-width: parent.width - 2 * Theme.sp-16;
+                    }
+                    HorizontalLayout {
+                        alignment: center;
+                        StateSurface {
+                            width: 96px * Theme.ui-zoom; height: 28px * Theme.ui-zoom; radius: Theme.radius-sm; outlined: true;
+                            clicked => { root.pick-file(); }
+                            Text { text: @tr("Select file"); font-size: Theme.fs-sm; color: Theme.text-secondary; horizontal-alignment: center; vertical-alignment: center; }
+                        }
+                    }
+                    Text {
+                        text: @tr("Only .yml / .yaml, up to 1MB");
+                        font-size: Theme.fs-xs;
+                        color: Theme.text-muted;
+                        horizontal-alignment: center;
+                    }
+                }
+
+                // --- 创建态：只有 YAML 编辑区（此时文件行完全不存在） ---
+                if !root.uploading : Rectangle {
+                    clip: true;
+                    yaml-scroll := ScrollView {
+                        content-width: max(self.visible-width, yaml-input.preferred-width + 16px * Theme.ui-scale);
+                        content-height: max(self.visible-height, yaml-input.preferred-height + 16px * Theme.ui-scale);
+                        yaml-input := TextInput {
+                            input-method-hints: Theme.plain-input-hints;
+                            x: 8px * Theme.ui-scale;
+                            y: 8px * Theme.ui-scale;
+                            width: max(parent.visible-width - 16px * Theme.ui-scale, self.preferred-width);
+                            height: self.preferred-height;
+                            text <=> root.draft-yaml;
+                            single-line: false;
+                            wrap: word-wrap;
+                            color: Theme.text-primary;
+                            font-family: Theme.font-mono;
+                            font-size: Theme.fs-sm;
+                        }
+                    }
+                }
+            }
+
+            // 必须 `<=>`：单向绑定下点击只改子组件本地值，draft-start 永远是 false。
+            CheckRow {
+                checked <=> root.draft-start;
+                text: @tr("Start after creation");
+                interactive: !root.creating;
+            }
+
+            // 常驻提示行：服务端错误优先，否则给一句说明。
+            Text {
+                text: root.error-text != "" ? root.error-text : @tr("The file is written to <path>/docker-compose.yml; an existing file is overwritten");
+                font-size: Theme.fs-xs;
+                color: root.error-text != "" ? Theme.danger : Theme.text-muted;
+                wrap: word-wrap;
+                line-height-factor: 1.35;
+                // 失败原因可能有两三行（docker 的结论在末尾），留够高度。
+                max-height: 66px * Theme.ui-scale;
+                overflow: elide;
+            }
+
+            HorizontalLayout {
+                alignment: end;
+                spacing: Theme.sp-8;
+                GhostButton {
+                    text: @tr("Cancel");
+                    clicked => { root.dismiss(); }
+                }
+                StateSurface {
+                    width: 96px * Theme.ui-zoom;
+                    height: 30px * Theme.ui-zoom;
+                    radius: Theme.radius-sm;
+                    interactive: root.can-create;
+                    clicked => {
+                        if (root.can-create) {
+                            root.create(
+                                root.draft-name,
+                                root.draft-dir,
+                                root.draft-source,
+                                root.uploading ? root.file-path : "",
+                                root.uploading ? "" : root.draft-yaml,
+                                root.draft-start
+                            );
+                        }
+                    }
+                    Text {
+                        text: root.creating ? @tr("Creating…") : @tr("Create");
+                        font-size: Theme.fs-md;
+                        color: Theme.text-primary;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+}

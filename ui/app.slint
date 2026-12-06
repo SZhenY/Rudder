@@ -23,7 +23,7 @@ import { SftpEntry, SftpTreeNode, TunnelInfo } from "overview_panel.slint";
 import { ProcWindow, ProcRow } from "proc_window.slint";
 import {
     DockerPage, DockerContainer, DockerHostTab,
-    DockerImage, DockerComposeRow, DockerNetworkRow, RegistryRepoRow,
+    DockerImage, DockerComposeRow, DockerComposeServiceRow, DockerNetworkRow, RegistryRepoRow,
 } from "docker_page.slint";
 import { OutputRuleItem, WslProfileInfo, AccentPreset, McpIface, McpClientRow, McpConsentRow, McpCloseRow, McpGrantRow, AuditRow } from "settings/types.slint";
 // 设置窗口是**独立 root 窗口**，由 Rust 侧 `SettingsWindow::new()` 创建 —— 与
@@ -302,6 +302,7 @@ export component AppWindow inherits Window {
     in-out property <string> docker-filter;
     in-out property <bool> docker-auto-discover: true;
     in-out property <bool> docker-use-sudo: true;
+    in-out property <bool> docker-export-meta: true;
     // Docker 欢迎页：只含 SSH 会话（Rust 侧过滤，含分组/折叠）。
     in property <[SessionInfo]> docker-sessions;
     // Docker 不可用阻塞弹窗。
@@ -315,12 +316,55 @@ export component AppWindow inherits Window {
     in property <[DockerImage]> docker-image-list;
     in property <string> docker-image-status: "idle";
     in property <string> docker-image-error;
+    // 镜像页的写操作状态（弹窗 / 进度 / 确认）。
+    in property <string> docker-image-pending;
+    in property <bool> docker-image-url-open: false;
+    in property <bool> docker-image-url-busy: false;
+    in property <string> docker-image-url-error;
+    in property <string> docker-image-url-progress;
+    in property <bool> docker-image-import-open: false;
+    in property <bool> docker-image-import-busy: false;
+    in property <string> docker-image-import-file;
+    in property <string> docker-image-import-error;
+    in property <string> docker-image-import-status;
+    in property <float> docker-image-import-percent: -1.0;
+    in property <bool> docker-image-prune-open: false;
+    in property <bool> docker-image-prune-busy: false;
+    in property <int> docker-image-prune-count;
+    in property <string> docker-image-prune-size;
+    in property <string> docker-image-prune-note;
+    in property <[string]> docker-image-prune-items;
+    in property <bool> docker-image-confirm-open: false;
+    in property <string> docker-image-confirm-id;
+    in property <string> docker-image-confirm-name;
+    in property <string> docker-image-confirm-note;
     in property <[DockerComposeRow]> docker-compose-list;
     in property <string> docker-compose-status: "idle";
     in property <string> docker-compose-error;
+    in property <string> docker-compose-pending;
+    in property <bool> docker-compose-dialog-open: false;
+    in property <bool> docker-compose-creating: false;
+    in property <string> docker-compose-create-error;
+    in property <string> docker-compose-file-path;
+    in property <bool> docker-compose-detail-open: false;
+    in property <string> docker-compose-detail-title;
+    in property <string> docker-compose-detail-meta;
+    in property <bool> docker-compose-detail-running: false;
+    in property <string> docker-compose-detail-file-path;
+    in property <string> docker-compose-detail-file;
+    in property <bool> docker-compose-detail-file-loading: false;
+    in property <string> docker-compose-detail-file-error;
+    in property <bool> docker-compose-detail-loading: false;
+    in property <string> docker-compose-detail-error;
+    in property <[DockerComposeServiceRow]> docker-compose-detail-services;
     in property <[DockerNetworkRow]> docker-network-list;
     in property <string> docker-network-status: "idle";
     in property <string> docker-network-error;
+    in property <string> docker-network-pending;
+    in property <bool> docker-network-dialog-open: false;
+    in property <bool> docker-network-creating: false;
+    in property <string> docker-network-create-error;
+    in property <[string]> docker-network-parents;
     in property <[RegistryRepoRow]> docker-registry-list;
     in property <string> docker-registry-status: "idle";
     in property <string> docker-registry-error;
@@ -370,8 +414,41 @@ export component AppWindow inherits Window {
     callback docker-compose-filter-changed(string);
     callback docker-image-filter-changed(string);
     callback docker-refresh-images();
+    callback docker-image-add-url();
+    callback docker-image-add-import();
+    callback docker-image-pull(string, string, string, bool);
+    callback docker-image-pick-file();
+    callback docker-image-import(string);
+    callback docker-image-export(string);
+    callback docker-image-request-remove(string);
+    callback docker-image-confirm-remove();
+    callback docker-image-confirm-cancel();
+    callback docker-image-open-prune();
+    callback docker-image-confirm-prune();
+    callback docker-dismiss-image-url();
+    callback docker-dismiss-image-import();
+    callback docker-dismiss-image-prune();
     callback docker-refresh-compose();
+    callback docker-compose-action(string /* project */, int /* action */);
+    callback docker-compose-logs(string /* project */);
+    callback docker-compose-detail(string /* project */);
+    callback docker-compose-close-detail();
+    callback docker-compose-open-dialog();
+    callback docker-compose-dismiss-dialog();
+    callback docker-compose-pick-file();
+    callback docker-compose-create(
+        string /* name */,
+        string /* dir */,
+        string /* source: upload | create */,
+        string /* local file */,
+        string /* yaml */,
+        bool /* start after creation */
+    );
     callback docker-refresh-networks();
+    callback docker-add-network();
+    callback docker-remove-network(string);
+    callback docker-create-network(string, string, string, string, string, string, bool);
+    callback docker-dismiss-network-dialog();
     callback docker-refresh-registry();
     callback docker-registry-search(string);
     callback docker-registry-prev();
@@ -398,6 +475,7 @@ export component AppWindow inherits Window {
     callback docker-dismiss-credentials();
     callback set-docker-auto-discover(bool);
     callback set-docker-use-sudo(bool);
+    callback set-docker-export-meta(bool);
     // 综合页头卡：结构化字段，Rust 从远端 overview 直接写入，不按本地化标签反查。
     in property <string> host-name;
     in property <string> host-os;
@@ -1597,12 +1675,54 @@ export component AppWindow inherits Window {
                     image-list: root.docker-image-list;
                     image-status: root.docker-image-status;
                     image-error: root.docker-image-error;
+                    image-pending: root.docker-image-pending;
+                    image-url-open: root.docker-image-url-open;
+                    image-url-busy: root.docker-image-url-busy;
+                    image-url-error: root.docker-image-url-error;
+                    image-url-progress: root.docker-image-url-progress;
+                    image-import-open: root.docker-image-import-open;
+                    image-import-busy: root.docker-image-import-busy;
+                    image-import-file: root.docker-image-import-file;
+                    image-import-error: root.docker-image-import-error;
+                    image-import-status: root.docker-image-import-status;
+                    image-import-percent: root.docker-image-import-percent;
+                    image-prune-open: root.docker-image-prune-open;
+                    image-prune-busy: root.docker-image-prune-busy;
+                    image-prune-count: root.docker-image-prune-count;
+                    image-prune-size: root.docker-image-prune-size;
+                    image-prune-note: root.docker-image-prune-note;
+                    image-prune-items: root.docker-image-prune-items;
+                    image-confirm-open: root.docker-image-confirm-open;
+                    image-confirm-id: root.docker-image-confirm-id;
+                    image-confirm-name: root.docker-image-confirm-name;
+                    image-confirm-note: root.docker-image-confirm-note;
                     compose-list: root.docker-compose-list;
                     compose-status: root.docker-compose-status;
                     compose-error: root.docker-compose-error;
+                    compose-pending: root.docker-compose-pending;
+                    compose-dialog-open: root.docker-compose-dialog-open;
+                    compose-creating: root.docker-compose-creating;
+                    compose-create-error: root.docker-compose-create-error;
+                    compose-file-path: root.docker-compose-file-path;
+                    compose-detail-open: root.docker-compose-detail-open;
+                    compose-detail-title: root.docker-compose-detail-title;
+                    compose-detail-meta: root.docker-compose-detail-meta;
+                    compose-detail-running: root.docker-compose-detail-running;
+                    compose-detail-file-path: root.docker-compose-detail-file-path;
+                    compose-detail-file: root.docker-compose-detail-file;
+                    compose-detail-file-loading: root.docker-compose-detail-file-loading;
+                    compose-detail-file-error: root.docker-compose-detail-file-error;
+                    compose-detail-loading: root.docker-compose-detail-loading;
+                    compose-detail-error: root.docker-compose-detail-error;
+                    compose-detail-services: root.docker-compose-detail-services;
                     network-list: root.docker-network-list;
                     network-status: root.docker-network-status;
                     network-error: root.docker-network-error;
+                    network-pending: root.docker-network-pending;
+                    network-dialog-open: root.docker-network-dialog-open;
+                    network-creating: root.docker-network-creating;
+                    network-create-error: root.docker-network-create-error;
+                    network-parents: root.docker-network-parents;
                     registry-list: root.docker-registry-list;
                     registry-status: root.docker-registry-status;
                     registry-error: root.docker-registry-error;
@@ -1671,8 +1791,40 @@ export component AppWindow inherits Window {
                     compose-filter-changed(text) => { root.docker-compose-filter-changed(text); }
                     image-filter-changed(text) => { root.docker-image-filter-changed(text); }
                     refresh-images() => { root.docker-refresh-images(); }
+                    image-add-url() => { root.docker-image-add-url(); }
+                    image-add-import() => { root.docker-image-add-import(); }
+                    image-pull(image, user, password, keep) => {
+                        root.docker-image-pull(image, user, password, keep);
+                    }
+                    image-pick-file() => { root.docker-image-pick-file(); }
+                    image-import(path) => { root.docker-image-import(path); }
+                    image-export(id) => { root.docker-image-export(id); }
+                    image-request-remove(id) => { root.docker-image-request-remove(id); }
+                    image-confirm-remove() => { root.docker-image-confirm-remove(); }
+                    image-confirm-cancel() => { root.docker-image-confirm-cancel(); }
+                    image-open-prune() => { root.docker-image-open-prune(); }
+                    image-confirm-prune() => { root.docker-image-confirm-prune(); }
+                    dismiss-image-url() => { root.docker-dismiss-image-url(); }
+                    dismiss-image-import() => { root.docker-dismiss-image-import(); }
+                    dismiss-image-prune() => { root.docker-dismiss-image-prune(); }
                     refresh-compose() => { root.docker-refresh-compose(); }
+                    compose-action(name, kind) => { root.docker-compose-action(name, kind); }
+                    compose-logs(name) => { root.docker-compose-logs(name); }
+                    compose-detail(name) => { root.docker-compose-detail(name); }
+                    close-compose-detail() => { root.docker-compose-close-detail(); }
+                    open-compose-dialog() => { root.docker-compose-open-dialog(); }
+                    dismiss-compose-dialog() => { root.docker-compose-dismiss-dialog(); }
+                    compose-pick-file() => { root.docker-compose-pick-file(); }
+                    create-compose(name, dir, source, file, yaml, start) => {
+                        root.docker-compose-create(name, dir, source, file, yaml, start);
+                    }
                     refresh-networks() => { root.docker-refresh-networks(); }
+                    add-network() => { root.docker-add-network(); }
+                    remove-network(name) => { root.docker-remove-network(name); }
+                    create-network(name, driver, iface, mode, subnet, gateway, ipv6) => {
+                        root.docker-create-network(name, driver, iface, mode, subnet, gateway, ipv6);
+                    }
+                    dismiss-network-dialog() => { root.docker-dismiss-network-dialog(); }
                     refresh-registry() => { root.docker-refresh-registry(); }
                     registry-search(query) => { root.docker-registry-search(query); }
                     registry-page-prev() => { root.docker-registry-prev(); }

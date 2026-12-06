@@ -401,3 +401,86 @@ pub(crate) fn release_is_current(tab_id: &str, generation: u64) -> bool {
         .copied()
         == Some(generation)
 }
+
+// ---------------------------------------------------------------------------
+// 非面板调用方（docker 镜像导入导出等）：按需拿一条 SFTP 连接做一次精确传输
+// ---------------------------------------------------------------------------
+
+/// 按需启动后等待句柄出现的上限。
+const ENSURE_HANDLE_WAIT: Duration = Duration::from_secs(6);
+
+/// 该标签页是否还有可能连上 SFTP（有按需启动器 / 有重试闭包）。
+fn sftp_startable(tab_id: &str) -> bool {
+    let launcher = launchers()
+        .lock()
+        .map(|map| map.contains_key(tab_id))
+        .unwrap_or(false);
+    if launcher {
+        return true;
+    }
+    eager_retry()
+        .lock()
+        .map(|map| map.contains_key(tab_id))
+        .unwrap_or(false)
+}
+
+fn sender_of(handles: &crate::sftp::transfer::SftpHandles, tab_id: &str) -> Option<UnboundedSender<SftpCommand>> {
+    handles
+        .lock()
+        .ok()
+        .and_then(|map| map.get(tab_id).map(|h| h.commands.clone()))
+}
+
+/// 确保该标签页有可用的 SFTP 句柄，并做一次「本机 ↔ 远端」的精确路径传输。
+///
+/// 句柄已存在就直接用；否则走面板同一套按需启动（`want_sftp`）并等就绪。
+/// 主机没开放 sftp 子系统时返回 `Err`，上层据此提示「无法导入 / 导出镜像」。
+/// 返回实际传输的字节数。
+pub(crate) async fn transfer_exact(
+    handles: &crate::sftp::transfer::SftpHandles,
+    tab_id: &str,
+    local: PathBuf,
+    remote: String,
+    upload: bool,
+    id: String,
+) -> Result<u64, String> {
+    let mut sender = sender_of(handles, tab_id);
+    if sender.is_none() {
+        // 连机会都不会有（既没启动器也没重试入口）：立刻失败，不让用户白等。
+        if !sftp_startable(tab_id) {
+            return Err(t(
+                "该主机未开放 SFTP，无法导入 / 导出镜像",
+                "This host does not allow SFTP — image import/export is unavailable",
+            )
+            .to_string());
+        }
+        want_sftp(tab_id, None);
+        let deadline = tokio::time::Instant::now() + ENSURE_HANDLE_WAIT;
+        while tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            sender = sender_of(handles, tab_id);
+            if sender.is_some() {
+                break;
+            }
+        }
+    }
+    let Some(sender) = sender else {
+        return Err(t(
+            "连接 SFTP 超时，请检查该主机是否开放 SFTP 子系统",
+            "Timed out connecting to SFTP — check whether the host allows the SFTP subsystem",
+        )
+        .to_string());
+    };
+    let (reply, rx) = tokio::sync::oneshot::channel();
+    sender
+        .send(SftpCommand::TransferExact {
+            local,
+            remote,
+            upload,
+            id,
+            reply,
+        })
+        .map_err(|_| t("SFTP 会话已关闭", "The SFTP session closed").to_string())?;
+    rx.await
+        .map_err(|_| t("SFTP 会话已关闭", "The SFTP session closed").to_string())?
+}

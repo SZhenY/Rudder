@@ -1,0 +1,375 @@
+//! 四段式 IPv4 输入框（可选 `/前缀`），供 Docker 新建网络弹窗使用。
+//!
+//! 输入规则：
+//! - 每段只收数字（`InputType.number`），满 3 位自动跳到下一段；输入 `.` 也会跳段且不落字符。
+//! - 段超过 3 位时回退到上一次的合法值 —— Slint 字符串没有下标/截取，做不了"只留前 3 位"。
+//! - 组字（`preedit-text != ""`）期间不动文本，避免中文输入法候选被打散。
+//!
+//! 两条做不到的事（Slint 限制，不是偷懒）：
+//! - 整串粘贴 `192.168.1.1`：`InputType.number` 会滤掉点、也没有子串能力清洗，粘贴会被回退。
+//!
+//! 校验分两档：`problem`（红，确定非法）/ `hint`（灰，还没填完）；整组为空不提示。
+
+import { Theme } from "../theme.slint";
+import { FieldLabel } from "../components/surfaces.slint";
+
+/// 网段相关的纯函数。IP 数值全程用 float：`int` 是 i32，
+/// 255.255.255.255 = 4294967295 会溢出。
+export global IpRules {
+    public pure function to-number(a: float, b: float, c: float, d: float) -> float {
+        return a * 16777216.0 + b * 65536.0 + c * 256.0 + d;
+    }
+
+    public pure function octet-ok(s: string) -> bool {
+        return s != "" && s.is-float() && s.to-float() >= 0.0 && s.to-float() <= 255.0;
+    }
+
+    public pure function block-size(prefix: float) -> float {
+        return Math.pow(2.0, 32.0 - prefix);
+    }
+
+    /// 2 的幂判定：没有位运算，用 log2 → round → pow 反向验证（1..2^32 内 f64 精确）。
+    public pure function is-pow2(n: float) -> bool {
+        if (n < 1.0) {
+            return false;
+        }
+        // Slint 的 Math.log 是 log(value, base)。
+        let p = Math.round(Math.log(n, 2.0));
+        return p >= 0.0 && p <= 32.0 && Math.pow(2.0, p) == n;
+    }
+
+    /// 起止是否恰好构成一个对齐的整块（`--ip-range` 只接受这种 CIDR）。
+    public pure function is-block(start: float, end: float) -> bool {
+        if (start < 0.0 || end < start) {
+            return false;
+        }
+        let count = end - start + 1.0;
+        return root.is-pow2(count) && Math.mod(start, count) == 0.0;
+    }
+
+    /// 网络地址是否按前缀对齐（主机位为 0）。
+    public pure function aligned(net: float, prefix: float) -> bool {
+        return Math.mod(net, root.block-size(prefix)) == 0.0;
+    }
+
+    /// `a` 是否落在 `net/prefix` 内。
+    public pure function inside(net: float, prefix: float, a: float) -> bool {
+        return a >= net && a <= net + root.block-size(prefix) - 1.0;
+    }
+}
+
+/// 单段输入：3 位数字 + 自动跳段 + 超长回退。
+component OctetInput inherits Rectangle {
+    in property <string> placeholder;
+    in-out property <string> value;
+    in property <int> max-len: 3;
+    /// 满长度自动 `advance`；前缀段关掉，避免输到 2 位就乱跳。
+    in property <bool> advance-on-full: true;
+    /// 只有最后一段（且字段带 /前缀）才吞掉 "/" 并跳到前缀框。
+    in property <bool> allow-slash: false;
+    /// 外部请求聚焦：值变化即把焦点拿过来（用于 "/" 跳到前缀框）。
+    in property <int> focus-token: 0;
+
+    callback advance();
+    callback retreat();
+    callback edited();
+    callback focus-changed(bool);
+    callback slash();
+
+    out property <bool> has-focus: input.has-focus;
+
+    private property <string> prev;
+    private property <bool> last-focus: false;
+    /// 刚被上一段自动跳段进来：此时再敲 "." 不应再跳一格（否则会空出一段）。
+    private property <bool> auto-entered: false;
+
+    public function grab() {
+        input.focus();
+        input.set-selection-offsets(input.text.character-count, input.text.character-count);
+    }
+
+    public function mark-auto-entered() {
+        root.auto-entered = true;
+    }
+
+    changed focus-token => {
+        if (root.focus-token > 0) {
+            root.grab();
+        }
+    }
+
+    background: transparent;
+    // 子元素写了 x/y 就不再并入本元素的 layoutinfo，段宽完全由父布局分配；
+    // 再配合 clip，文本再长也只画在段内，不会压到点号或框外。
+    clip: true;
+    min-width: 0px;
+
+    changed has-focus => {
+        if (root.has-focus != root.last-focus) {
+            root.last-focus = root.has-focus;
+            root.focus-changed(root.has-focus);
+        }
+    }
+
+    input := TextInput {
+        x: 0px;   // 退出父级 layoutinfo 汇总：否则 min-width 会跟着文本宽度涨
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        text <=> root.value;
+        input-type: InputType.number;
+        input-method-hints: Theme.plain-input-hints;
+        color: Theme.text-primary;
+        font-family: Theme.ui-font-family;
+        font-size: Theme.fs-md;
+        vertical-alignment: center;
+        single-line: true;
+
+        edited => {
+            root.auto-entered = false;
+            if (input.preedit-text == "") {
+                if (root.value.character-count > root.max-len) {
+                    // 超长只能整串回退：字符串没有截取能力。
+                    root.value = root.prev;
+                } else {
+                    root.prev = root.value;
+                    if (root.advance-on-full && root.value.character-count >= root.max-len) {
+                        root.advance();
+                    }
+                }
+            }
+            root.edited();
+        }
+
+        key-pressed(e) => {
+            // 手敲 "." 跳段；但如果是刚自动跳段进来的空段，说明这一段是新的，
+            // 再跳就会空出一段 —— 吞掉这次输入。
+            if (e.text == ".") {
+                if (root.value == "" && root.auto-entered) {
+                    root.auto-entered = false;
+                    return accept;
+                }
+                root.advance();
+                return accept;
+            }
+            // 最后一段："/" 直接跳到前缀框（子网的 CIDR 前缀）。
+            if (e.text == "/" && root.allow-slash) {
+                root.slash();
+                return accept;
+            }
+            // 空段退格回到上一段（`Key.Backspace` 与 `Key.Escape` 同一套比较方式）。
+            if (e.text == Key.Backspace && root.value == "") {
+                root.retreat();
+                return accept;
+            }
+            // 左右方向键在段首 / 段尾时跨段，其余交给 TextInput 正常移动光标。
+            if (e.text == Key.LeftArrow && input.cursor-position-byte-offset <= 0) {
+                root.retreat();
+                return accept;
+            }
+            if (e.text == Key.RightArrow && input.cursor-position-byte-offset >= root.value.character-count) {
+                root.advance();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    if root.value == "" : Text {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        text: root.placeholder;
+        color: Theme.text-muted;
+        font-size: Theme.fs-md;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+/// 四段 IPv4 字段；`show-prefix` 时右侧追加 `/前缀`。
+export component Ipv4Field inherits VerticalLayout {
+    in property <string> label;
+    /// 四段各自的示例，长度必须为 4。
+    in property <[string]> octet-hints: ["192", "168", "1", "0"];
+    in property <bool> show-prefix: false;
+    in property <string> prefix-hint: "24";
+    /// 跨字段错误：由调用方传入，优先级高于本字段自身的提示。
+    in property <string> external-error;
+
+    /// 四段齐全且合法时才输出 `a.b.c.d`（或 `a.b.c.d/n`），否则空串。
+    out property <string> value:
+        (root.complete && root.octets-ok && root.prefix-ok)
+        ? root.o1 + "." + root.o2 + "." + root.o3 + "." + root.o4
+          + (root.show-prefix ? "/" + root.pfx : "")
+        : "";
+    /// 32 位地址数值；四段不合法时为 -1。
+    out property <float> address:
+        (root.complete && root.octets-ok)
+        ? IpRules.to-number(root.o1.to-float(), root.o2.to-float(), root.o3.to-float(), root.o4.to-float())
+        : -1.0;
+    /// 前缀长度；未开启前缀或非法时为 -1。
+    out property <float> prefix: (root.show-prefix && root.prefix-ok) ? root.pfx.to-float() : -1.0;
+    out property <bool> empty: !root.any;
+    out property <bool> valid: !root.any || (root.complete && root.octets-ok && root.prefix-ok);
+    out property <bool> invalid: root.problem != "";
+    /// 红色原因：某段越界 / 前缀越界。
+    out property <string> problem:
+        (root.o1 != "" && !IpRules.octet-ok(root.o1)) || (root.o2 != "" && !IpRules.octet-ok(root.o2))
+        || (root.o3 != "" && !IpRules.octet-ok(root.o3)) || (root.o4 != "" && !IpRules.octet-ok(root.o4))
+        ? @tr("Each part must be 0–255")
+        : ((root.show-prefix && root.pfx != "" && !root.prefix-ok) ? @tr("Prefix must be 1–32") : "");
+    /// 灰色提示：还没填完。
+    out property <string> hint:
+        (root.problem != "" || !root.any || root.valid)
+        ? ""
+        : ((root.show-prefix && root.pfx == "" && root.octets-filled)
+           ? @tr("Please enter a prefix")
+           : @tr("Fill in all four parts"));
+    out property <bool> has-focus: seg1.has-focus || seg2.has-focus
+        || seg3.has-focus || seg4.has-focus || root.pfx-focus;
+
+    callback edited();
+
+    spacing: Theme.sp-4;
+
+    private property <string> o1: "";
+    private property <string> o2: "";
+    private property <string> o3: "";
+    private property <string> o4: "";
+    private property <string> pfx: "";
+    private property <bool> pfx-focus: false;
+    /// seg4 敲 "/" 时自增，前缀段监听它并取焦点。
+    private property <int> pfx-focus-token: 0;
+
+    private property <bool> any: root.o1 != "" || root.o2 != "" || root.o3 != ""
+        || root.o4 != "" || (root.show-prefix && root.pfx != "");
+    private property <bool> octets-filled: root.o1 != "" && root.o2 != "" && root.o3 != "" && root.o4 != "";
+    private property <bool> complete: root.octets-filled && (!root.show-prefix || root.pfx != "");
+    private property <bool> octets-ok: IpRules.octet-ok(root.o1) && IpRules.octet-ok(root.o2)
+        && IpRules.octet-ok(root.o3) && IpRules.octet-ok(root.o4);
+    private property <bool> prefix-ok: !root.show-prefix
+        || (root.pfx != "" && root.pfx.is-float()
+            && root.pfx.to-float() >= 1.0 && root.pfx.to-float() <= 32.0);
+    private property <string> row-msg: root.problem != "" ? root.problem : root.hint;
+    private property <bool> row-danger: root.problem != "" || root.external-error != "";
+
+    // 标签行：红/灰提示都放这里，行高恒定 —— 输入时卡片不抖。
+    HorizontalLayout {
+        spacing: Theme.sp-8;
+        FieldLabel { text: root.label; horizontal-stretch: 1; }
+        if root.external-error != "" : Text {
+            text: root.external-error;
+            color: Theme.danger;
+            font-size: Theme.fs-xs;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if root.external-error == "" && root.row-msg != "" : Text {
+            text: root.row-msg;
+            color: root.row-danger ? Theme.danger : Theme.text-muted;
+            font-size: Theme.fs-xs;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    box := Rectangle {
+        height: 32px * Theme.ui-scale;
+        border-radius: Theme.radius-sm;
+        border-width: 1px;
+        border-color: root.has-focus ? Theme.accent
+            : (root.row-danger ? Theme.danger : Theme.border-subtle);
+        background: Theme.bg-control-solid;
+
+        // 点号 / 间隙 / 内边距都不是控件，点上去本不会有焦点。铺一层兜底：
+        // 按横坐标找最近的一段并聚焦，点空白也能接着输入。
+        // 声明在布局之前 → 四段（含 TextInput）在更上层，精确点击仍归它们。
+        TouchArea {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            mouse-cursor: text;
+            clicked => {
+                let px = self.absolute-position.x + self.mouse-x;
+                let mid12 = (seg1.absolute-position.x + seg1.width + seg2.absolute-position.x) / 2.0;
+                let mid23 = (seg2.absolute-position.x + seg2.width + seg3.absolute-position.x) / 2.0;
+                let mid34 = (seg3.absolute-position.x + seg3.width + seg4.absolute-position.x) / 2.0;
+                if (px < mid12) {
+                    seg1.grab();
+                } else if (px < mid23) {
+                    seg2.grab();
+                } else if (px < mid34) {
+                    seg3.grab();
+                } else {
+                    seg4.grab();
+                }
+            }
+        }
+
+        HorizontalLayout {
+            padding-left: 10px * Theme.ui-scale;
+            padding-right: 8px * Theme.ui-scale;
+            spacing: 2px * Theme.ui-zoom;
+
+            seg1 := OctetInput {
+                horizontal-stretch: 1;
+                placeholder: root.octet-hints[0];
+                value <=> root.o1;
+                edited => { root.edited(); }
+                advance => { seg2.mark-auto-entered(); seg2.grab(); }
+                retreat => { }
+            }
+            Text { text: "."; color: Theme.text-muted; font-size: Theme.fs-md; vertical-alignment: center; }
+            seg2 := OctetInput {
+                horizontal-stretch: 1;
+                placeholder: root.octet-hints[1];
+                value <=> root.o2;
+                edited => { root.edited(); }
+                advance => { seg3.mark-auto-entered(); seg3.grab(); }
+                retreat => { seg1.grab(); }
+            }
+            Text { text: "."; color: Theme.text-muted; font-size: Theme.fs-md; vertical-alignment: center; }
+            seg3 := OctetInput {
+                horizontal-stretch: 1;
+                placeholder: root.octet-hints[2];
+                value <=> root.o3;
+                edited => { root.edited(); }
+                advance => { seg4.mark-auto-entered(); seg4.grab(); }
+                retreat => { seg2.grab(); }
+            }
+            Text { text: "."; color: Theme.text-muted; font-size: Theme.fs-md; vertical-alignment: center; }
+            seg4 := OctetInput {
+                horizontal-stretch: 1;
+                placeholder: root.octet-hints[3];
+                value <=> root.o4;
+                edited => { root.edited(); }
+                retreat => { seg3.grab(); }
+                // 子网：敲 "/" 跳到前缀框
+                allow-slash: root.show-prefix;
+                slash => { root.pfx-focus-token = root.pfx-focus-token + 1; }
+            }
+
+            if root.show-prefix : Text {
+                text: "/";
+                color: Theme.text-muted;
+                font-size: Theme.fs-md;
+                vertical-alignment: center;
+            }
+            if root.show-prefix : OctetInput {
+                width: 30px * Theme.ui-zoom;
+                max-len: 2;
+                advance-on-full: false;
+                placeholder: root.prefix-hint;
+                value <=> root.pfx;
+                edited => { root.edited(); }
+                focus-changed(on) => { root.pfx-focus = on; }
+                // 由 seg4 的 "/" 触发聚焦；空段退格回到 seg4
+                focus-token: root.pfx-focus-token;
+                retreat => { seg4.grab(); }
+            }
+        }
+    }
+}

@@ -16,18 +16,26 @@ use crate::config::{ConfigStore, Secret, SessionKind};
 use crate::docker::classify::classify as classify_docker;
 use crate::docker::{
     command, parse, ComposeProjectInfo, ContainerState, DockerContainerInfo, DockerFailure,
-    DockerHostKey, DockerImageInfo, DockerNetworkInfo, HostStatus, RegistryRepo,
+    DockerHostKey, DockerImageInfo, DockerNetworkInfo, HostStatus, NetworkIpam, RegistryRepo,
 };
 
 #[path = "registry.rs"]
 mod registry;
+#[path = "images.rs"]
+mod images;
+/// 本地镜像页的写操作（拉取 / 导入 / 导出 / 删除 / 清理）。
+pub(crate) use images::{
+    confirm_prune, confirm_remove, dismiss_confirm, dismiss_import_dialog, dismiss_prune,
+    dismiss_url_dialog, export_suggest_name, export_to, import, on_transfer, open_import_dialog,
+    open_prune, open_url_dialog, pull, request_remove,
+};
 use crate::i18n::t;
 use crate::resource::system::format_bytes_per_sec;
 use crate::resource::TabStatuses;
 use crate::ssh::{ExecResult, SessionHandle};
 use crate::ui::{
-    AppWindow, DockerComposeRow, DockerContainer, DockerHostTab, DockerImage, DockerNetworkRow,
-    RegistryRepoRow, SessionInfo, TabInfo,
+    AppWindow, DockerComposeRow, DockerComposeServiceRow, DockerContainer, DockerHostTab,
+    DockerImage, DockerNetworkRow, RegistryRepoRow, SessionInfo, TabInfo,
 };
 
 const PS_TIMEOUT: Duration = Duration::from_secs(10);
@@ -125,6 +133,8 @@ struct HostRuntime {
     images_generation: u64,
 
     compose_projects: Vec<ComposeProjectInfo>,
+    /// 只写了文件、还没构建容器的项目（`compose ls` 看不到，但列表要能显示）。
+    local_compose: Vec<(String, String)>,
     compose_status: HostStatus,
     compose_failure: Option<DockerFailure>,
     compose_last_ok: Option<Instant>,
@@ -137,6 +147,11 @@ struct HostRuntime {
     networks_last_ok: Option<Instant>,
     networks_busy: bool,
     networks_generation: u64,
+    /// 网络名 → IPAM（子网 / 网关 / IPv6）；None = 本轮还没取到。
+    network_details: Option<HashMap<String, NetworkIpam>>,
+    network_details_busy: bool,
+    /// 与 `networks_generation` 对齐；不等说明 ls 已换代，结果作废。
+    network_details_generation: u64,
 
     // ---- 由容器快照派生的数据（ps 成功且快照有变化时重算，与二级页无关）----
     /// 容器快照代次：首次 ps 成功、以及之后每次行内容变化时 +1。
@@ -1093,8 +1108,1420 @@ pub(crate) fn act(
         done: action_done(action),
         timeout,
         mode: elev.mode,
+        conflict: None,
     };
-    run_mutation(window, runtime, handles, key, container_id, mutation);
+    run_mutation(
+        window,
+        runtime,
+        handles,
+        key,
+        container_id,
+        Pending::Container,
+        mutation,
+    );
+}
+
+/// 当前主机的提权参数与密码（容器与网络写操作共用）。
+fn elevation_and_password(
+    window: &AppWindow,
+    key: &str,
+) -> (command::Elevation, Option<Secret>) {
+    HUB.with(|hub| {
+        let hub = hub.borrow();
+        hub.hosts.get(key).map_or_else(
+            || (command::Elevation::direct(), None),
+            |rt| {
+                let elev = elevation_for(rt, window.get_docker_use_sudo(), false);
+                let password = password_for(rt, &elev);
+                (elev, password)
+            },
+        )
+    })
+}
+
+/// 删除网络。内置网络（bridge / host / none）直接拒绝，不下发命令。
+pub(crate) fn remove_network(
+    window: &AppWindow,
+    runtime: &Arc<Runtime>,
+    handles: &Rc<RefCell<HashMap<String, SessionHandle>>>,
+    key: &str,
+    name: &str,
+) {
+    let name = name.trim();
+    if name.is_empty() || window.get_docker_network_pending().as_str() == name {
+        return;
+    }
+    if DockerNetworkInfo::is_builtin_name(name) {
+        show_action(
+            window,
+            t("内置网络不可删除", "Built-in networks cannot be removed"),
+            true,
+        );
+        return;
+    }
+    let (elev, password) = elevation_and_password(window, key);
+    let Ok(cmd) = command::network_rm(name, &elev) else {
+        show_action(window, t("网络名称非法", "Invalid network name"), true);
+        return;
+    };
+    let mutation = Mutation {
+        cmd,
+        password,
+        done: t("网络已删除", "Network removed"),
+        timeout: Duration::from_secs(30),
+        mode: elev.mode,
+        conflict: Some(t(
+            "网络仍被容器占用，请先断开容器",
+            "The network still has attached containers — disconnect them first",
+        )),
+    };
+    run_mutation(window, runtime, handles, key, name, Pending::Network, mutation);
+}
+
+/// 当前缓存里某项目的配置文件串（`compose ls` 给的多文件是逗号分隔）。
+fn compose_config_files(key: &str, name: &str) -> String {
+    HUB.with(|hub| {
+        let hub = hub.borrow();
+        let Some(rt) = hub.hosts.get(key) else {
+            return String::new();
+        };
+        rt.compose_projects
+            .iter()
+            .find(|p| p.name == name)
+            .map(|p| p.config_files.clone())
+            // 只写了文件、还没构建的项目只在本地记录里。
+            .or_else(|| {
+                rt.local_compose
+                    .iter()
+                    .find(|(n, _)| n == name)
+                    .map(|(_, config)| config.clone())
+            })
+            .unwrap_or_default()
+    })
+}
+
+fn compose_project_state(key: &str, name: &str) -> Option<(bool, i32)> {
+    HUB.with(|hub| {
+        let hub = hub.borrow();
+        let rt = hub.hosts.get(key)?;
+        if let Some(p) = rt.compose_projects.iter().find(|p| p.name == name) {
+            return Some((p.running, p.containers));
+        }
+        // 只写了文件、还没构建：当作「零容器、未运行」，点启动时走 `up -d`。
+        rt.local_compose
+            .iter()
+            .any(|(n, _)| n == name)
+            .then_some((false, 0))
+    })
+}
+
+fn compose_done(action: i32) -> &'static str {
+    match action {
+        0 => t("项目已启动", "Project started"),
+        1 => t("项目已停止", "Project stopped"),
+        2 => t("项目已重启", "Project restarted"),
+        _ => t("项目已删除", "Project removed"),
+    }
+}
+
+/// Compose 项目操作：0 启动 / 1 停止 / 2 重启 / 3 删除。
+pub(crate) fn compose_action(
+    window: &AppWindow,
+    runtime: &Arc<Runtime>,
+    handles: &Rc<RefCell<HashMap<String, SessionHandle>>>,
+    key: &str,
+    name: &str,
+    action: i32,
+) {
+    let name = name.trim();
+    if name.is_empty() || command::checked_compose_name(name).is_err() {
+        show_action(window, t("项目名称非法", "Invalid project name"), true);
+        return;
+    }
+    if window.get_docker_compose_pending().as_str() == name {
+        return;
+    }
+    // 删除要连配置文件一起清掉，和启停不是一条路径（后者是单命令 + 通用 run_mutation）。
+    if action == 3 {
+        remove_compose_project(window, runtime, handles, key, name);
+        return;
+    }
+    let (elev, password) = elevation_and_password(window, key);
+    let files = compose_config_files(key, name);
+    // 从未 up 过的项目没有容器，`start` 不会拉起任何东西，改走 `up -d`。
+    let never_started = compose_project_state(key, name).is_some_and(|(_, count)| count <= 0);
+    let cmd = match action {
+        0 if never_started => command::compose_up(name, &files, &elev),
+        0 => command::compose_start(name, &files, &elev),
+        1 => command::compose_stop(name, &files, &elev),
+        2 => command::compose_restart(name, &files, &elev),
+        _ => return,
+    };
+    let Ok(cmd) = cmd else {
+        show_action(window, t("项目名称非法", "Invalid project name"), true);
+        return;
+    };
+    // 启动（含首次 up）走「构建」输出窗：拉镜像、创建、启动的过程都能看到。
+    // 停止 / 重启输出很少，保持静默 + toast 即可。
+    if action == 0 {
+        let Some((tab_id, host_label)) = HUB.with(|hub| {
+            hub.borrow().hosts.get(key).map(|rt| {
+                (
+                    rt.tab_id.clone(),
+                    if rt.title.is_empty() {
+                        key.to_string()
+                    } else {
+                        rt.title.clone()
+                    },
+                )
+            })
+        }) else {
+            show_action(
+                window,
+                t("当前主机没有可用的 SSH 会话", "No live SSH session for this host"),
+                true,
+            );
+            return;
+        };
+        let Some(handle) = handles.borrow().get(&tab_id).map(|handle| SessionHandle {
+            commands: handle.commands.clone(),
+        }) else {
+            show_action(
+                window,
+                t("会话已关闭，操作未下发", "The session closed; the action was not sent"),
+                true,
+            );
+            return;
+        };
+        // 构建期间锁住该行，避免连点重复 up。
+        set_pending(window, Pending::Compose, name);
+        compose_output_job(
+            window,
+            runtime,
+            handle,
+            password,
+            cmd,
+            name,
+            &host_label,
+            if never_started {
+                Duration::from_secs(120)
+            } else {
+                Duration::from_secs(90)
+            },
+            compose_done(0),
+            false,
+        );
+        return;
+    }
+
+    let mutation = Mutation {
+        cmd,
+        password,
+        done: compose_done(action),
+        timeout: Duration::from_secs(60),
+        mode: elev.mode,
+        conflict: None,
+    };
+    run_mutation(
+        window,
+        runtime,
+        handles,
+        key,
+        name,
+        Pending::Compose,
+        mutation,
+    );
+}
+
+/// 删除项目：`down`（保留卷）→ 删掉 `compose ls` 给出的配置文件。
+///
+/// down 失败时不动文件；文件删不掉（权限/已不存在）时容器仍已移除，
+/// 提示里说明是「部分成功」，不让用户以为整个操作没生效。
+pub(crate) fn remove_compose_project(
+    window: &AppWindow,
+    runtime: &Arc<Runtime>,
+    handles: &Rc<RefCell<HashMap<String, SessionHandle>>>,
+    key: &str,
+    name: &str,
+) {
+    let name = name.trim();
+    if name.is_empty() || command::checked_compose_name(name).is_err() {
+        show_action(window, t("项目名称非法", "Invalid project name"), true);
+        return;
+    }
+    if window.get_docker_compose_pending().as_str() == name {
+        return;
+    }
+    let files = compose_config_files(key, name);
+    let (elev, password) = elevation_and_password(window, key);
+    let Ok(down) = command::compose_down(name, &files, &elev) else {
+        show_action(window, t("项目名称非法", "Invalid project name"), true);
+        return;
+    };
+    // 路径不合法就跳过删文件（宁可留文件，也不误删别的路径），容器照旧 down。
+    let remove_files = command::compose_remove_files(&files, &elev).ok();
+    let Some(tab_id) = HUB.with(|hub| hub.borrow().hosts.get(key).map(|h| h.tab_id.clone())) else {
+        show_action(
+            window,
+            t("当前主机没有可用的 SSH 会话", "No live SSH session for this host"),
+            true,
+        );
+        return;
+    };
+    let Some(handle) = handles.borrow().get(&tab_id).map(|handle| SessionHandle {
+        commands: handle.commands.clone(),
+    }) else {
+        show_action(
+            window,
+            t("会话已关闭，操作未下发", "The session closed; the action was not sent"),
+            true,
+        );
+        return;
+    };
+
+    set_pending(window, Pending::Compose, name);
+    let weak = window.as_weak();
+    let removed = name.to_string();
+    let key_forget = key.to_string();
+    let mode = elev.mode;
+    runtime.spawn(async move {
+        let run = |cmd: String, password: Option<Secret>, timeout: Duration| {
+            match password {
+                Some(password) => handle.exec_privileged(cmd, password, timeout, PS_MAX_OUTPUT),
+                None => handle.exec(cmd, timeout, PS_MAX_OUTPUT),
+            }
+        };
+
+        let mut failure: Option<(String, bool)> = None;
+        match run(down, password.clone(), Duration::from_secs(90)).await {
+            Err(_) => failure = Some((
+                t(
+                    "会话已关闭，操作结果未知",
+                    "The session closed before the action finished",
+                )
+                .to_string(),
+                true,
+            )),
+            Ok(res) if res.timed_out || res.error.is_some() || res.exit_code.unwrap_or(1) != 0 => {
+                let detail = error_brief(&res.stderr);
+                // 容器已经没了（先手动 down 过 / 只剩残留配置）：不算失败，继续清文件。
+                let already_gone = {
+                    let lower = detail.to_lowercase();
+                    lower.contains("no such")
+                        || lower.contains("not found")
+                        || lower.contains("no configuration file")
+                };
+                if !already_gone {
+                    let why = if detail.is_empty() {
+                        error_text(
+                            Some(classify_docker(&res.stderr, res.exit_code, res.timed_out)),
+                            mode,
+                        )
+                        .to_string()
+                    } else {
+                        format!("{}: {detail}", t("删除项目失败", "Removing the project failed"))
+                    };
+                    failure = Some((why, true));
+                }
+            }
+            Ok(_) => {}
+        }
+
+        if failure.is_none()
+            && let Some(rm) = remove_files
+        {
+            match run(rm, password, Duration::from_secs(30)).await {
+                Err(_) => {
+                    failure = Some((
+                        t(
+                            "容器已移除，但配置文件未删除：会话已关闭",
+                            "The containers were removed, but the compose file was not deleted: session closed",
+                        )
+                        .to_string(),
+                        true,
+                    ))
+                }
+                Ok(res)
+                    if res.timed_out || res.error.is_some() || res.exit_code.unwrap_or(1) != 0 =>
+                {
+                    let detail = error_brief(&res.stderr);
+                    let why = if detail.is_empty() {
+                        error_text(
+                            Some(classify_docker(&res.stderr, res.exit_code, res.timed_out)),
+                            mode,
+                        )
+                        .to_string()
+                    } else {
+                        detail
+                    };
+                    failure = Some((
+                        format!(
+                            "{}: {why}",
+                            t(
+                                "容器已移除，但配置文件未能删除",
+                                "The containers were removed, but the compose file could not be deleted"
+                            )
+                        ),
+                        true,
+                    ));
+                }
+                Ok(_) => {}
+            }
+        }
+
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(window) = weak.upgrade() else { return };
+            set_pending(&window, Pending::Compose, "");
+            match failure {
+                Some((message, is_error)) => show_action(&window, message, is_error),
+                None => {
+                    forget_local_compose(&key_forget, &removed);
+                    show_action(
+                        &window,
+                        format!("{} {}", t("项目已删除", "Project removed"), removed),
+                        false,
+                    )
+                }
+            }
+            window.invoke_refresh_docker_now();
+        });
+    });
+}
+
+/// 项目日志：复用容器日志窗，标题写项目名。
+pub(crate) fn compose_logs(
+    window: &AppWindow,
+    runtime: &Arc<Runtime>,
+    handles: &Rc<RefCell<HashMap<String, SessionHandle>>>,
+    key: &str,
+    name: &str,
+) {
+    let name = name.trim();
+    let (elev, password) = elevation_and_password(window, key);
+    let Ok(cmd) = command::compose_logs(name, &compose_config_files(key, name), 200, &elev) else {
+        show_action(window, t("项目名称非法", "Invalid project name"), true);
+        return;
+    };
+    let Some((tab_id, host_label)) = HUB.with(|hub| {
+        let hub = hub.borrow();
+        hub.hosts.get(key).map(|rt| {
+            let host = if rt.title.is_empty() {
+                key.to_string()
+            } else {
+                rt.title.clone()
+            };
+            (rt.tab_id.clone(), host)
+        })
+    }) else {
+        show_action(
+            window,
+            t("当前主机没有可用的 SSH 会话", "No live SSH session for this host"),
+            true,
+        );
+        return;
+    };
+    let mode = elev.mode;
+    let seq = LOG_SEQ.with(|s| {
+        let next = s.get() + 1;
+        s.set(next);
+        next
+    });
+    let text_cell = log_text_cell();
+    *text_cell.borrow_mut() = String::new();
+    super::sub_windows::show_docker_log(window, &text_cell, &host_label, name, true);
+
+    let rx = exec_on(handles, &tab_id, cmd, password, Duration::from_secs(40), PS_MAX_OUTPUT);
+    let Some(rx) = rx else {
+        if let Some(log) = super::sub_windows::docker_log_weak().upgrade() {
+            log.set_loading(false);
+        }
+        set_log_error(
+            &text_cell,
+            t("会话已关闭，无法读取日志", "The session closed; cannot read logs"),
+        );
+        return;
+    };
+    runtime.spawn(async move {
+        let result = rx.await;
+        let _ = slint::invoke_from_event_loop(move || {
+            // 已切到别的项目 / 容器：丢弃这次结果。
+            if LOG_SEQ.with(|s| s.get()) != seq {
+                return;
+            }
+            let text_cell = log_text_cell();
+            let log = super::sub_windows::docker_log_weak().upgrade();
+            if let Some(log) = log.as_ref() {
+                log.set_loading(false);
+            }
+            let Ok(res) = result else {
+                set_log_error(
+                    &text_cell,
+                    t("会话已关闭，无法读取日志", "The session closed; cannot read logs"),
+                );
+                return;
+            };
+            if res.timed_out || res.error.is_some() || res.exit_code.unwrap_or(1) != 0 {
+                let why = error_text(
+                    Some(classify_docker(&res.stderr, res.exit_code, res.timed_out)),
+                    mode,
+                );
+                set_log_error(&text_cell, why);
+                return;
+            }
+            let (lines, truncated) = parse::parse_logs(&res.stdout, &res.stderr, 200);
+            let joined = lines.join("\n");
+            *text_cell.borrow_mut() = joined.clone();
+            if let Some(log) = log.as_ref() {
+                log.set_log_text(joined.into());
+                log.set_truncated(truncated);
+            }
+        });
+    });
+}
+
+/// 新建项目：校验 → 写 `docker-compose.yml` →（可选）`up -d`。
+///
+/// 失败保持弹窗打开并把原因写回 `docker-compose-create-error`，与新建网络一致。
+/// 记下「只写了文件、还没构建」的项目：`compose ls` 看不到它，列表靠这份记录显示。
+fn remember_local_compose(key: &str, name: &str, config: &str) {
+    HUB.with(|hub| {
+        let mut hub = hub.borrow_mut();
+        if let Some(rt) = hub.hosts.get_mut(key) {
+            if let Some(entry) = rt.local_compose.iter_mut().find(|(n, _)| n == name) {
+                entry.1 = config.to_string();
+            } else {
+                rt.local_compose
+                    .push((name.to_string(), config.to_string()));
+            }
+        }
+    });
+}
+
+fn forget_local_compose(key: &str, name: &str) {
+    HUB.with(|hub| {
+        if let Some(rt) = hub.borrow_mut().hosts.get_mut(key) {
+            rt.local_compose.retain(|(n, _)| n != name);
+        }
+    });
+}
+
+/// 构建 / 启动的输出上限：拉镜像的进度行可能上百 KB。
+const COMPOSE_OUTPUT_MAX: usize = 1024 * 1024 + 64 * 1024;
+
+/// 把包装后的命令还原成给用户看的一行：去掉 PATH 前缀与 sudo / su 外壳。
+///
+/// 输出窗里只写 `docker …` 本身 —— 用户要看的是「我在跑什么」，不是我们的
+/// 提权管道。找不到 `docker ` 时原样返回（极少见）。
+pub(crate) fn display_command(cmd: &str) -> String {
+    let trimmed = match cmd.find("docker ") {
+        Some(index) => &cmd[index..],
+        None => cmd,
+    };
+    format!("$ {}", trimmed.trim_end().trim_end_matches('\'').trim_end())
+}
+
+/// 主机展示名（标题里用）；没有标题时退回 host key。
+fn compose_host_label(key: &str) -> String {
+    HUB.with(|hub| {
+        hub.borrow()
+            .hosts
+            .get(key)
+            .map_or_else(|| key.to_string(), |rt| {
+                if rt.title.is_empty() {
+                    key.to_string()
+                } else {
+                    rt.title.clone()
+                }
+            })
+    })
+}
+
+/// docker 的进度输出用 `\r` 原地重绘；只读文本区不认它，会把整段挤成一行。
+pub(crate) fn displayable(text: &str) -> String {
+    if !text.contains('\r') {
+        return text.to_string();
+    }
+    text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+/// 把累积的构建输出刷到窗口。节流调用：进度行一秒能来十几条，每条都刷会拖慢 UI。
+fn flush_output_text(weak: &slint::Weak<AppWindow>, text: &str) {
+    let weak = weak.clone();
+    let snapshot = displayable(text);
+    let _ = slint::invoke_from_event_loop(move || {
+        if weak.upgrade().is_none() {
+            return;
+        }
+        let cell = log_text_cell();
+        *cell.borrow_mut() = snapshot.clone();
+        if let Some(log) = super::sub_windows::docker_log_weak().upgrade() {
+            // 已经有输出了，左下角不该再挂着「加载中」。
+            log.set_loading(false);
+            log.set_log_text(snapshot.into());
+        }
+    });
+}
+
+/// 打开「构建」输出窗，执行启动命令，并把完整输出回填到窗口。
+///
+/// `is_create`：来自新建项目流程 —— 成功要关掉新建弹窗，失败要把原因写回弹窗。
+/// 输出窗复用日志窗（黑底、可框选复制、可缩放），标题由这里覆盖成「构建 - 项目名」。
+#[allow(clippy::too_many_arguments)]
+fn compose_output_job(
+    window: &AppWindow,
+    runtime: &Arc<Runtime>,
+    handle: SessionHandle,
+    password: Option<Secret>,
+    cmd: String,
+    name: &str,
+    host_label: &str,
+    timeout: Duration,
+    done: &'static str,
+    is_create: bool,
+) {
+    let title = format!("{} - {}", t("构建", "Build"), name);
+    // 窗口一打开就写命令回显：拉镜像卡在网络上时命令可能几分钟不吐一个字，
+    // 只显示「加载中」会被当成卡死（用户要的是「一开始就看得到过程」）。
+    let echo = format!("{}\n", display_command(&cmd));
+    let text_cell = log_text_cell();
+    *text_cell.borrow_mut() = echo.clone();
+    super::sub_windows::show_output_window(window, &text_cell, host_label, &title, false);
+
+    let weak = window.as_weak();
+    let name = name.to_string();
+    runtime.spawn(async move {
+        // 边读边刷：拉镜像的进度行要实时出现，不能等命令结束才一次性显示。
+        let (tx, mut chunk_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+        let mut result_rx = handle.exec_streaming(cmd, password, timeout, COMPOSE_OUTPUT_MAX, tx);
+        let mut streamed = echo.clone();
+        let mut last_flush = std::time::Instant::now();
+        // 拉基础镜像时 compose 可能几分钟不输出，补一行说明免得窗口看着像卡死。
+        let notice = tokio::time::sleep(Duration::from_secs(3));
+        tokio::pin!(notice);
+        let mut noticed = false;
+        let mut received = false;
+        let result = loop {
+            tokio::select! {
+                _ = &mut notice, if !noticed => {
+                    noticed = true;
+                    streamed.push_str(&format!(
+                        "{}…\n",
+                        t(
+                            "（等待远端输出，过程中会实时追加）",
+                            "(waiting for output; it streams in as it arrives)"
+                        )
+                    ));
+                    flush_output_text(&weak, &streamed);
+                }
+                chunk = chunk_rx.recv() => match chunk {
+                    Some(bytes) => {
+                        received = true;
+                        streamed.push_str(&String::from_utf8_lossy(&bytes));
+                        if last_flush.elapsed() >= Duration::from_millis(120) {
+                            last_flush = std::time::Instant::now();
+                            flush_output_text(&weak, &streamed);
+                        }
+                    }
+                    // 通道关闭说明命令已结束，结果马上到。
+                    None => break (&mut result_rx).await,
+                },
+                res = &mut result_rx => break res,
+            }
+        };
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(window) = weak.upgrade() else { return };
+            let cell = log_text_cell();
+            let log = super::sub_windows::docker_log_weak().upgrade();
+            if let Some(log) = log.as_ref() {
+                log.set_loading(false);
+            }
+            if is_create {
+                window.set_docker_compose_creating(false);
+            }
+            set_pending(&window, Pending::Compose, "");
+
+            let (body, ok, truncated, why) = match result {
+                Err(_) => (
+                    format!(
+                        "{echo}{}",
+                        t(
+                            "会话已关闭，操作结果未知",
+                            "The session closed before the action finished"
+                        )
+                    ),
+                    false,
+                    false,
+                    t("会话已关闭", "session closed").to_string(),
+                ),
+                Ok(res) => {
+                    // 增量一块都没收到时用最终结果补齐，否则沿用已累积的内容。
+                    let mut body = if !received {
+                        let mut body = res.stdout.trim_end().to_string();
+                        let err = res.stderr.trim_end();
+                        if !err.is_empty() {
+                            if !body.is_empty() {
+                                body.push('\n');
+                            }
+                            body.push_str(err);
+                        }
+                        format!("{echo}{body}")
+                    } else {
+                        streamed.clone()
+                    };
+                    if body.trim() == echo.trim() {
+                        body = format!("{echo}{}", t("（没有输出）", "(no output)"));
+                    }
+                    body.push_str(&format!(
+                        "\nExited:{}",
+                        if res.timed_out {
+                            "timeout".to_string()
+                        } else {
+                            res.exit_code.unwrap_or(-1).to_string()
+                        }
+                    ));
+                    let ok =
+                        !res.timed_out && res.error.is_none() && res.exit_code.unwrap_or(1) == 0;
+                    (body, ok, res.truncated, error_brief(&res.stderr))
+                }
+            };
+
+            let body = displayable(&body);
+            *cell.borrow_mut() = body.clone();
+            if let Some(log) = log.as_ref() {
+                log.set_log_text(body.into());
+                log.set_truncated(truncated);
+            }
+
+            if ok {
+                if is_create {
+                    window.set_docker_compose_dialog_open(false);
+                    window.set_docker_compose_create_error("".into());
+                }
+                show_action(&window, format!("{} {}", done, name), false);
+            } else {
+                let message = if why.is_empty() {
+                    t("构建失败，详见输出窗口", "Build failed — see the output window").to_string()
+                } else {
+                    format!("{}: {why}", t("构建失败", "Build failed"))
+                };
+                if is_create {
+                    window.set_docker_compose_create_error(message.clone().into());
+                }
+                show_action(&window, message, true);
+            }
+            window.invoke_refresh_docker_now();
+        });
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn create_compose_project(
+    window: &AppWindow,
+    runtime: &Arc<Runtime>,
+    handles: &Rc<RefCell<HashMap<String, SessionHandle>>>,
+    key: &str,
+    name: &str,
+    dir: &str,
+    source: &str,
+    local_file: &str,
+    yaml_text: &str,
+    start_after: bool,
+) {
+    if window.get_docker_compose_creating() {
+        return;
+    }
+    let fail = |message: &str| window.set_docker_compose_create_error(message.into());
+    let name = name.trim();
+    if name.is_empty() {
+        fail(t("请输入项目名称", "Please enter a project name"));
+        return;
+    }
+    if command::checked_compose_name(name).is_err() {
+        fail(t(
+            "项目名称需为 1–63 位小写字母、数字、\"-\" 或 \"_\"，并以字母或数字开头",
+            "Project names may only contain 1–63 lowercase letters, digits, \"-\" and \"_\", and must start with a letter or digit",
+        ));
+        return;
+    }
+    let dir = dir.trim();
+    if dir.is_empty() || !dir.starts_with('/') {
+        fail(t(
+            "请填写远端绝对路径（如 /opt/app）",
+            "Please enter an absolute remote path (e.g. /opt/app)",
+        ));
+        return;
+    }
+    let exists = HUB.with(|hub| {
+        hub.borrow()
+            .hosts
+            .get(key)
+            .is_some_and(|rt| rt.compose_projects.iter().any(|p| p.name == name))
+    });
+    if exists {
+        fail(t(
+            "已存在同名项目，请换一个名称",
+            "A project with this name already exists",
+        ));
+        return;
+    }
+    // 两种来源只会有一侧有内容：按 source 取当前侧，另一侧不参与校验。
+    let content = if source == "upload" {
+        let path = local_file.trim();
+        if path.is_empty() {
+            fail(t("请选择 compose 文件", "Please choose a compose file"));
+            return;
+        }
+        let lower = path.to_ascii_lowercase();
+        if !lower.ends_with(".yml") && !lower.ends_with(".yaml") {
+            fail(t(
+                "只支持 .yml / .yaml 文件",
+                "Only .yml / .yaml files are supported",
+            ));
+            return;
+        }
+        match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(_) => {
+                fail(t("无法读取所选文件", "The selected file cannot be read"));
+                return;
+            }
+        }
+    } else {
+        yaml_text.to_string()
+    };
+    if content.trim().is_empty() {
+        fail(t("compose 内容不能为空", "The compose file is empty"));
+        return;
+    }
+    if content.len() > command::COMPOSE_FILE_MAX_BYTES {
+        fail(t(
+            "compose 文件不能超过 1MB",
+            "The compose file must be smaller than 1MB",
+        ));
+        return;
+    }
+
+    let (elev, password) = elevation_and_password(window, key);
+    let Ok(cmds) = command::compose_write_commands(dir, &content, &elev) else {
+        fail(t(
+            "路径或内容不合法：需绝对路径、只含字母数字与 / . _ -，内容不超过 1MB，且不能有超长单行",
+            "Invalid path or content — absolute path with letters, digits and \"/ . _ -\", up to 1MB, no over-long single line",
+        ));
+        return;
+    };
+    let Some(tab_id) = HUB.with(|hub| hub.borrow().hosts.get(key).map(|h| h.tab_id.clone())) else {
+        fail(t(
+            "当前主机没有可用的 SSH 会话",
+            "No live SSH session for this host",
+        ));
+        return;
+    };
+    let Some(handle) = handles.borrow().get(&tab_id).map(|handle| SessionHandle {
+        commands: handle.commands.clone(),
+    }) else {
+        fail(t(
+            "会话已关闭，操作未下发",
+            "The session closed; the action was not sent",
+        ));
+        return;
+    };
+
+    // 勾选「立即启动」→ 写完文件再 `up -d`；不勾选 → **只写文件**，不碰 docker。
+    //
+    // 不勾选时项目不在 `compose ls` 里（ls 基于容器标签），所以额外记一份本地记录，
+    // 列表靠它显示；点该行的电源时才真正构建。
+    let file = format!("{dir}/docker-compose.yml");
+    let launch_cmd = if start_after {
+        command::compose_up(name, &file, &elev).ok()
+    } else {
+        None
+    };
+    let local_config = file.clone();
+    let key_owned = key.to_string();
+    window.set_docker_compose_create_error("".into());
+    window.set_docker_compose_creating(true);
+    let weak = window.as_weak();
+    let created = name.to_string();
+    let mode = elev.mode;
+    let host_label = compose_host_label(key);
+    let output_runtime = runtime.clone();
+    runtime.spawn(async move {
+        let mut failure: Option<String> = None;
+
+        // 写文件是「逐条单命令」：每条各自提权，任一失败立即停（半截临时文件
+        // 由下一次的 `rm -f` 清掉）。
+        for cmd in cmds {
+            let rx = match password.clone() {
+                Some(password) => {
+                    handle.exec_privileged(cmd, password, Duration::from_secs(30), PS_MAX_OUTPUT)
+                }
+                None => handle.exec(cmd, Duration::from_secs(30), PS_MAX_OUTPUT),
+            };
+            match rx.await {
+                Err(_) => {
+                    failure = Some(
+                        t(
+                            "会话已关闭，操作结果未知",
+                            "The session closed before the action finished",
+                        )
+                        .to_string(),
+                    );
+                    break;
+                }
+                Ok(res)
+                    if res.timed_out || res.error.is_some() || res.exit_code.unwrap_or(1) != 0 =>
+                {
+                    // 分类文案太笼统：写文件失败最常见是权限，直接把 stderr 首行带出来。
+                    let detail = error_brief(&res.stderr);
+                    failure = Some(if detail.is_empty() {
+                        error_text(
+                            Some(classify_docker(&res.stderr, res.exit_code, res.timed_out)),
+                            mode,
+                        )
+                        .to_string()
+                    } else {
+                        format!(
+                            "{}: {detail}",
+                            t("写入配置文件失败", "Writing the compose file failed")
+                        )
+                    });
+                    break;
+                }
+                Ok(_) => {}
+            }
+        }
+
+        if let Some(message) = failure {
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(window) = weak.upgrade() else { return };
+                window.set_docker_compose_creating(false);
+                window.set_docker_compose_create_error(message.into());
+            });
+            return;
+        }
+
+        // 文件写好：勾选了启动 → 打开「构建」输出窗跑 up -d；没勾选 → 只记本地记录。
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(window) = weak.upgrade() else { return };
+            let Some(launch) = launch_cmd else {
+                remember_local_compose(&key_owned, &created, &local_config);
+                window.set_docker_compose_creating(false);
+                window.set_docker_compose_dialog_open(false);
+                window.set_docker_compose_create_error("".into());
+                show_action(
+                    &window,
+                    format!(
+                        "{} {}",
+                        t("项目已创建（未构建）", "Project created (not built)"),
+                        created
+                    ),
+                    false,
+                );
+                window.invoke_refresh_docker_now();
+                return;
+            };
+            compose_output_job(
+                &window,
+                &output_runtime,
+                handle,
+                password,
+                launch,
+                &created,
+                &host_label,
+                Duration::from_secs(120),
+                // 走到这里必然是勾选了「立即启动」。
+                t("项目已创建并启动", "Project created and started"),
+                true,
+            );
+        });
+    });
+}
+
+/// 命令失败时抽取可读原因。
+///
+/// 远端用户 home 不存在时，shell 会先在 stderr 打一行 `Could not chdir to home
+/// directory …`，它和失败原因无关却永远排在最前；只取首行会一直看到这句噪声。
+/// 这里跳过它，并取最后 3 行 —— docker 的结论总在末尾。
+fn error_brief(stderr: &str) -> String {
+    let lines: Vec<&str> = stderr
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let filtered: Vec<&str> = lines
+        .iter()
+        .copied()
+        .filter(|line| !line.starts_with("Could not chdir to home directory"))
+        .collect();
+    let pick: &[&str] = if filtered.is_empty() {
+        &lines
+    } else {
+        &filtered
+    };
+    let tail = &pick[pick.len().saturating_sub(3)..];
+    tail.join(" ").chars().take(300).collect()
+}
+
+/// 打开项目的容器清单弹窗；概要先出，清单随后补。
+pub(crate) fn fetch_compose_detail(
+    window: &AppWindow,
+    runtime: &Arc<Runtime>,
+    handles: &Rc<RefCell<HashMap<String, SessionHandle>>>,
+    key: &str,
+    name: &str,
+) {
+    let name = name.trim();
+    let summary = HUB.with(|hub| {
+        hub.borrow().hosts.get(key).and_then(|rt| {
+            rt.compose_projects.iter().find(|p| p.name == name).map(|p| {
+                let state = if p.running {
+                    t("运行中", "Running")
+                } else {
+                    t("已停止", "Stopped")
+                };
+                (
+                    p.running,
+                    format!(
+                        "{} · {} {} · {}",
+                        state,
+                        p.containers.max(0),
+                        t("容器", "containers"),
+                        p.config_files
+                    ),
+                )
+            })
+        })
+    });
+    window.set_docker_compose_detail_title(name.into());
+    window.set_docker_compose_detail_running(summary.as_ref().is_some_and(|(running, _)| *running));
+    window.set_docker_compose_detail_meta(
+        summary.map(|(_, text)| text).unwrap_or_default().into(),
+    );
+    window.set_docker_compose_detail_error("".into());
+    window.set_docker_compose_detail_open(true);
+
+    // 服务清单先按本地缓存过滤：与列表的「容器 N」同源，`compose ps` 拿不到数据时也不会显示成空。
+    let cached = HUB.with(|hub| {
+        hub.borrow().hosts.get(key).map_or_else(Vec::new, |rt| {
+            rt.containers
+                .iter()
+                .filter(|c| c.compose_project.as_deref() == Some(name))
+                .map(|c| DockerComposeServiceRow {
+                    name: c.name.as_str().into(),
+                    service: c.compose_service.as_deref().unwrap_or("").into(),
+                    state: c.state.key().into(),
+                    running: c.state == ContainerState::Running,
+                    image: c.image.as_str().into(),
+                    ports: c.ports.as_str().into(),
+                })
+                .collect()
+        })
+    });
+    let has_cache = !cached.is_empty();
+    window.set_docker_compose_detail_services(ModelRc::from(Rc::new(VecModel::from(cached))));
+    window.set_docker_compose_detail_loading(!has_cache);
+
+    // 配置文件：取 `compose ls` 给出的第一个路径，内容随后回填（多文件时只显示第一个）。
+    let config_files = compose_config_files(key, name);
+    // 详情里的 `cat` 只读第一个文件；`compose ps` 用完整列表（多文件项目才对得上）。
+    let config = config_files
+        .split(',')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    window.set_docker_compose_detail_file_path(config.as_str().into());
+    window.set_docker_compose_detail_file("".into());
+    window.set_docker_compose_detail_file_error("".into());
+    window.set_docker_compose_detail_file_loading(!config.is_empty());
+
+    let (elev, password) = elevation_and_password(window, key);
+    let Some(tab_id) = HUB.with(|hub| hub.borrow().hosts.get(key).map(|h| h.tab_id.clone())) else {
+        window.set_docker_compose_detail_loading(false);
+        window.set_docker_compose_detail_file_loading(false);
+        window.set_docker_compose_detail_error(
+            t("当前主机没有可用的 SSH 会话", "No live SSH session for this host").into(),
+        );
+        return;
+    };
+
+    // 容器清单：缓存为空才发 `compose ps` 兜底。
+    let ps_rx = if has_cache {
+        None
+    } else {
+        command::compose_ps(name, &config_files, &elev).ok().and_then(|cmd| {
+            exec_on(
+                handles,
+                &tab_id,
+                cmd,
+                password.clone(),
+                Duration::from_secs(30),
+                PS_MAX_OUTPUT,
+            )
+        })
+    };
+
+    // 配置文件内容：`cat` 走同一条提权链，禁用 SFTP 的主机也能看。
+    let file_rx = if config.is_empty() {
+        window.set_docker_compose_detail_file_loading(false);
+        window.set_docker_compose_detail_file_error(
+            t("找不到该项目的配置文件", "No compose file is known for this project").into(),
+        );
+        None
+    } else {
+        match command::compose_read_file(&config, &elev) {
+            Ok(cmd) => {
+                // 1MB 的 compose 文件要能完整显示，这里显式放宽输出上限。
+                let rx = exec_on(
+                    handles,
+                    &tab_id,
+                    cmd,
+                    password,
+                    Duration::from_secs(20),
+                    command::COMPOSE_FILE_MAX_BYTES + 64 * 1024,
+                );
+                if rx.is_none() {
+                    window.set_docker_compose_detail_file_loading(false);
+                    window.set_docker_compose_detail_file_error(
+                        t("会话已关闭，无法读取配置文件", "The session closed; cannot read the compose file")
+                            .into(),
+                    );
+                }
+                rx
+            }
+            Err(()) => {
+                window.set_docker_compose_detail_file_loading(false);
+                window.set_docker_compose_detail_file_error(
+                    t("配置文件路径不合法", "Invalid compose file path").into(),
+                );
+                None
+            }
+        }
+    };
+
+    if ps_rx.is_none() && file_rx.is_none() {
+        return;
+    }
+
+    let mode = elev.mode;
+    let weak = window.as_weak();
+    runtime.spawn(async move {
+        let ps_result = match ps_rx {
+            Some(rx) => Some(rx.await),
+            None => None,
+        };
+        let file_result = match file_rx {
+            Some(rx) => Some(rx.await),
+            None => None,
+        };
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(window) = weak.upgrade() else { return };
+
+            if let Some(result) = ps_result {
+                window.set_docker_compose_detail_loading(false);
+                match result {
+                    Err(_) => window.set_docker_compose_detail_error(
+                        t(
+                            "会话已关闭，无法读取项目详情",
+                            "The session closed; cannot read project details",
+                        )
+                        .into(),
+                    ),
+                    Ok(res)
+                        if res.timed_out
+                            || res.error.is_some()
+                            || res.exit_code.unwrap_or(1) != 0 =>
+                    {
+                        window.set_docker_compose_detail_error(
+                            error_text(
+                                Some(classify_docker(&res.stderr, res.exit_code, res.timed_out)),
+                                mode,
+                            )
+                            .into(),
+                        );
+                    }
+                    Ok(res) => {
+                        let parsed = parse::parse_compose_ps(&res.stdout);
+                        window.set_docker_compose_detail_services(ModelRc::from(Rc::new(
+                            VecModel::from(
+                                parsed
+                                    .rows
+                                    .into_iter()
+                                    .map(|service| DockerComposeServiceRow {
+                                        name: service.name.as_str().into(),
+                                        service: service.service.as_str().into(),
+                                        state: service.state.as_str().into(),
+                                        running: service
+                                            .state
+                                            .eq_ignore_ascii_case("running"),
+                                        image: service.image.as_str().into(),
+                                        ports: service.ports.as_str().into(),
+                                    })
+                                    .collect::<Vec<_>>(),
+                            ),
+                        )));
+                    }
+                }
+            }
+
+            if let Some(result) = file_result {
+                window.set_docker_compose_detail_file_loading(false);
+                match result {
+                    Err(_) => window.set_docker_compose_detail_file_error(
+                        t(
+                            "会话已关闭，无法读取配置文件",
+                            "The session closed; cannot read the compose file",
+                        )
+                        .into(),
+                    ),
+                    Ok(res)
+                        if res.timed_out
+                            || res.error.is_some()
+                            || res.exit_code.unwrap_or(1) != 0 =>
+                    {
+                        window.set_docker_compose_detail_file_error(
+                            error_text(
+                                Some(classify_docker(&res.stderr, res.exit_code, res.timed_out)),
+                                mode,
+                            )
+                            .into(),
+                        );
+                    }
+                    Ok(res) => {
+                        let text = res.stdout.trim_end().to_string();
+                        if text.is_empty() {
+                            window.set_docker_compose_detail_file_error(
+                                t("配置文件是空的", "The compose file is empty").into(),
+                            );
+                        } else {
+                            window.set_docker_compose_detail_file(text.into());
+                        }
+                    }
+                }
+            }
+        });
+    });
+}
+
+pub(crate) fn open_compose_dialog(window: &AppWindow) {
+    window.set_docker_compose_create_error("".into());
+    // 每次打开都清掉上一次选的文件，避免带着旧路径提交。
+    window.set_docker_compose_file_path("".into());
+    window.set_docker_compose_dialog_open(true);
+}
+
+pub(crate) fn dismiss_compose_dialog(window: &AppWindow) {
+    if window.get_docker_compose_creating() {
+        return;
+    }
+    window.set_docker_compose_dialog_open(false);
+    window.set_docker_compose_create_error("".into());
+}
+
+pub(crate) fn close_compose_detail(window: &AppWindow) {
+    window.set_docker_compose_detail_open(false);
+    window.set_docker_compose_detail_error("".into());
+}
+
+/// 新增网络。失败时保持弹窗打开并把原因写回 `docker-network-create-error`。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn create_network(
+    window: &AppWindow,
+    runtime: &Arc<Runtime>,
+    handles: &Rc<RefCell<HashMap<String, SessionHandle>>>,
+    key: &str,
+    name: &str,
+    driver: &str,
+    parent: &str,
+    mode: &str,
+    subnet: &str,
+    gateway: &str,
+    ipv6: bool,
+) {
+    if window.get_docker_network_creating() {
+        return;
+    }
+    let name = name.trim();
+    let fail = |message: &str| {
+        window.set_docker_network_create_error(message.into());
+    };
+    if name.is_empty() {
+        fail(t("请输入网络名称", "Please enter a network name"));
+        return;
+    }
+    if DockerNetworkInfo::is_builtin_name(name) {
+        fail(t(
+            "内置网络名称不可用",
+            "This name is reserved by a built-in network",
+        ));
+        return;
+    }
+    if command::checked_network_name(name).is_err() {
+        fail(t(
+            "网络名称非法：2–128 位，以字母或数字开头，仅含字母、数字、下划线、点和连字符",
+            "Invalid network name — 2–128 chars, start with a letter or digit; only letters, digits, \"_\", \".\" and \"-\"",
+        ));
+        return;
+    }
+    if !command::NETWORK_DRIVERS.contains(&driver) {
+        fail(t("网络驱动非法", "Invalid network driver"));
+        return;
+    }
+    if matches!(driver, "macvlan" | "ipvlan") && command::checked_iface(parent).is_err() {
+        fail(t("请填写父接口", "Please enter a parent interface"));
+        return;
+    }
+    if !gateway.trim().is_empty() && subnet.trim().is_empty() {
+        fail(t(
+            "填写网关前请先填写子网",
+            "A gateway requires a subnet",
+        ));
+        return;
+    }
+    // IPv6 网关交给 docker 判定。
+    if !gateway.trim().is_empty()
+        && !subnet.trim().is_empty()
+        && !gateway.contains(':')
+        && !command::subnet_contains(subnet, gateway)
+    {
+        fail(t(
+            "网关必须位于子网内",
+            "The gateway must be inside the subnet",
+        ));
+        return;
+    }
+    let (elev, password) = elevation_and_password(window, key);
+    let Ok(cmd) = command::network_create(
+        name,
+        driver,
+        parent,
+        mode,
+        subnet,
+        gateway,
+        ipv6,
+        &elev,
+    ) else {
+        fail(t("参数不合法，请检查子网与网关", "Invalid arguments — check the subnet and gateway"));
+        return;
+    };
+    let Some(tab_id) = HUB.with(|hub| hub.borrow().hosts.get(key).map(|h| h.tab_id.clone())) else {
+        fail(t(
+            "当前主机没有可用的 SSH 会话",
+            "No live SSH session for this host",
+        ));
+        return;
+    };
+    let rx = {
+        let hs = handles.borrow();
+        hs.get(&tab_id).map(|h| match password {
+            Some(password) => h.exec_privileged(cmd, password, Duration::from_secs(30), 64 * 1024),
+            None => h.exec(cmd, Duration::from_secs(30), 64 * 1024),
+        })
+    };
+    let Some(rx) = rx else {
+        fail(t(
+            "会话已关闭，操作未下发",
+            "The session closed; the action was not sent",
+        ));
+        return;
+    };
+    window.set_docker_network_create_error("".into());
+    window.set_docker_network_creating(true);
+    let weak = window.as_weak();
+    let created = name.to_string();
+    let mode = elev.mode;
+    runtime.spawn(async move {
+        let result = rx.await;
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(window) = weak.upgrade() else { return };
+            window.set_docker_network_creating(false);
+            let Ok(res) = result else {
+                window.set_docker_network_create_error(
+                    t("会话已关闭，操作结果未知", "The session closed before the action finished")
+                        .into(),
+                );
+                return;
+            };
+            let ok = !res.timed_out && res.error.is_none() && res.exit_code.unwrap_or(1) == 0;
+            if ok {
+                window.set_docker_network_dialog_open(false);
+                window.set_docker_network_create_error("".into());
+                show_action(&window, format!("{} {}", t("网络已创建", "Network created"), created), false);
+                window.invoke_refresh_docker_now();
+                return;
+            }
+            let failure = classify_docker(&res.stderr, res.exit_code, res.timed_out);
+            let why = if failure == DockerFailure::Conflict {
+                t("网络名称已存在", "A network with this name already exists").to_string()
+            } else {
+                error_text(Some(failure), mode).to_string()
+            };
+            window.set_docker_network_create_error(why.into());
+        });
+    });
+}
+
+/// 打开新增网络弹窗，并顺带拉一次远端网卡列表（父接口下拉的候选）。
+pub(crate) fn open_network_dialog(
+    window: &AppWindow,
+    runtime: &Arc<Runtime>,
+    handles: &Rc<RefCell<HashMap<String, SessionHandle>>>,
+    key: &str,
+) {
+    window.set_docker_network_create_error("".into());
+    window.set_docker_network_dialog_open(true);
+    refresh_network_parents(window, runtime, handles, key);
+}
+
+pub(crate) fn dismiss_network_dialog(window: &AppWindow) {
+    if window.get_docker_network_creating() {
+        return;
+    }
+    window.set_docker_network_dialog_open(false);
+    window.set_docker_network_create_error("".into());
+}
+
+/// 远端网卡枚举失败（非 Linux / 权限）时写空列表，弹窗退化为手输。
+fn refresh_network_parents(
+    window: &AppWindow,
+    runtime: &Arc<Runtime>,
+    handles: &Rc<RefCell<HashMap<String, SessionHandle>>>,
+    key: &str,
+) {
+    let (elev, password) = elevation_and_password(window, key);
+    let Some(tab_id) = HUB.with(|hub| hub.borrow().hosts.get(key).map(|h| h.tab_id.clone())) else {
+        return;
+    };
+    let cmd = command::host_netifs(&elev);
+    let rx = {
+        let hs = handles.borrow();
+        hs.get(&tab_id).map(|h| match password {
+            Some(password) => h.exec_privileged(cmd, password, PS_TIMEOUT, 16 * 1024),
+            None => h.exec(cmd, PS_TIMEOUT, 16 * 1024),
+        })
+    };
+    let Some(rx) = rx else { return };
+    let weak = window.as_weak();
+    runtime.spawn(async move {
+        let netifs = rx.await.ok().map(|res| {
+            if res.timed_out || res.error.is_some() || res.exit_code.unwrap_or(1) != 0 {
+                Vec::new()
+            } else {
+                parse::parse_netifs(&res.stdout)
+            }
+        });
+        let Some(netifs) = netifs else { return };
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(window) = weak.upgrade() else { return };
+            let model = VecModel::from(
+                netifs
+                    .into_iter()
+                    .map(slint::SharedString::from)
+                    .collect::<Vec<_>>(),
+            );
+            window.set_docker_network_parents(ModelRc::from(Rc::new(model)));
+        });
+    });
 }
 
 /// 拉取日志尾部；结果写入独立日志窗的共享模型。失败也写进窗口，不留「加载中」。
@@ -1298,6 +2725,15 @@ fn action_done(action: i32) -> &'static str {
 }
 
 /// 一次容器操作：命令、成功文案与超时打包，避免函数参数过多。
+/// 写操作的对象类型：决定 pending 属性写在哪，以及「完成文案」拼的是容器 ID 还是网络名。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pending {
+    Container,
+    Network,
+    Compose,
+    Image,
+}
+
 struct Mutation {
     cmd: String,
     /// 提权密码；None = 不需要密码。
@@ -1306,6 +2742,8 @@ struct Mutation {
     timeout: Duration,
     /// 本次命令实际用的提权方式，失败文案按它分支。
     mode: command::Mode,
+    /// 分类结果为 `Conflict` 时的专属文案（网络：仍有容器占用 / 重名）。
+    conflict: Option<&'static str>,
 }
 
 fn run_mutation(
@@ -1313,7 +2751,8 @@ fn run_mutation(
     runtime: &Arc<Runtime>,
     handles: &Rc<RefCell<HashMap<String, SessionHandle>>>,
     key: &str,
-    container_id: &str,
+    subject: &str,
+    pending: Pending,
     mutation: Mutation,
 ) {
     let Mutation {
@@ -1322,6 +2761,7 @@ fn run_mutation(
         done,
         timeout,
         mode,
+        conflict,
     } = mutation;
     let Some(tab_id) = HUB.with(|hub| hub.borrow().hosts.get(key).map(|h| h.tab_id.clone())) else {
         show_action(
@@ -1346,14 +2786,14 @@ fn run_mutation(
         );
         return;
     };
-    window.set_docker_pending_id(container_id.into());
+    set_pending(window, pending, subject);
     let weak = window.as_weak();
-    let id = container_id.to_string();
+    let id = subject.to_string();
     runtime.spawn(async move {
         let result = rx.await;
         let _ = slint::invoke_from_event_loop(move || {
             let Some(window) = weak.upgrade() else { return };
-            window.set_docker_pending_id("".into());
+            set_pending(&window, pending, "");
             match result {
                 Err(_) => show_action(
                     &window,
@@ -1366,10 +2806,11 @@ fn run_mutation(
                     if ok {
                         show_action(&window, format!("{} {}", done, id), false);
                     } else {
-                        let why = error_text(
-                            Some(classify_docker(&res.stderr, res.exit_code, res.timed_out)),
-                            mode,
-                        );
+                        let failure = classify_docker(&res.stderr, res.exit_code, res.timed_out);
+                        let why = match (failure, conflict) {
+                            (DockerFailure::Conflict, Some(text)) => text.to_string(),
+                            _ => error_text(Some(failure), mode).to_string(),
+                        };
                         show_action(
                             &window,
                             format!("{}: {}", t("操作失败", "Action failed"), why),
@@ -1381,6 +2822,16 @@ fn run_mutation(
             window.invoke_refresh_docker_now();
         });
     });
+}
+
+/// 写入 / 清空「正在处理」标记：容器页与网络页各有自己的属性。
+fn set_pending(window: &AppWindow, pending: Pending, value: &str) {
+    match pending {
+        Pending::Container => window.set_docker_pending_id(value.into()),
+        Pending::Network => window.set_docker_network_pending(value.into()),
+        Pending::Compose => window.set_docker_compose_pending(value.into()),
+        Pending::Image => window.set_docker_image_pending(value.into()),
+    }
 }
 
 /// 进入容器终端：复制当前主机会话开新标签，连接成功后注入 `docker exec -it`。
@@ -1496,6 +2947,7 @@ fn new_host_runtime(tab_id: &str) -> HostRuntime {
         images_busy: false,
         images_generation: 0,
         compose_projects: Vec::new(),
+        local_compose: Vec::new(),
         compose_status: HostStatus::Idle,
         compose_failure: None,
         compose_last_ok: None,
@@ -1507,6 +2959,9 @@ fn new_host_runtime(tab_id: &str) -> HostRuntime {
         networks_last_ok: None,
         networks_busy: false,
         networks_generation: 0,
+        network_details: None,
+        network_details_busy: false,
+        network_details_generation: 0,
         snapshot_epoch: 0,
         image_usage: None,
         image_usage_epoch: 0,
@@ -2146,40 +3601,46 @@ fn refresh_networks(
     key: &str,
     force: bool,
 ) {
+    let mut want_details = false;
     let request = {
         let Some(rt) = hub.hosts.get_mut(key) else { return };
         if rt.networks_busy {
-            return;
-        }
-        if !force && rt.networks_last_ok.is_some_and(|t| t.elapsed() < FRESH_FOR) {
-            return;
-        }
-        let elev = elevation_for(rt, window.get_docker_use_sudo(), false);
-        let password = password_for(rt, &elev);
-        match exec_on(
-            handles,
-            &rt.tab_id,
-            command::network_ls(&elev),
-            password,
-            PS_TIMEOUT,
-            PS_MAX_OUTPUT,
-        ) {
-            Some(ls) => {
-                rt.networks_busy = true;
-                rt.networks_generation += 1;
-                rt.networks_status = HostStatus::Loading;
-                rt.networks_failure = None;
-                Some((ls, rt.networks_generation))
-            }
-            None => {
-                rt.networks_status = HostStatus::Offline;
-                rt.networks_failure = Some(DockerFailure::SessionLost);
-                None
+            None
+        } else if !force && rt.networks_last_ok.is_some_and(|t| t.elapsed() < FRESH_FOR) {
+            // 列表还新鲜：不重拉 ls，但详情（IPAM）可能还没取到，交给下面单独补。
+            want_details = true;
+            None
+        } else {
+            let elev = elevation_for(rt, window.get_docker_use_sudo(), false);
+            let password = password_for(rt, &elev);
+            match exec_on(
+                handles,
+                &rt.tab_id,
+                command::network_ls(&elev),
+                password,
+                PS_TIMEOUT,
+                PS_MAX_OUTPUT,
+            ) {
+                Some(ls) => {
+                    rt.networks_busy = true;
+                    rt.networks_generation += 1;
+                    rt.networks_status = HostStatus::Loading;
+                    rt.networks_failure = None;
+                    Some((ls, rt.networks_generation))
+                }
+                None => {
+                    rt.networks_status = HostStatus::Offline;
+                    rt.networks_failure = Some(DockerFailure::SessionLost);
+                    None
+                }
             }
         }
     };
     apply_section_lists(window, hub);
     let Some((ls, generation)) = request else {
+        if want_details && let Some(ctx) = refresh_ctx() {
+            probe_network_details(window, &ctx.runtime, &ctx.handles, hub, key);
+        }
         return;
     };
     let weak = window.as_weak();
@@ -2194,6 +3655,83 @@ fn refresh_networks(
             });
         });
     });
+}
+
+/// 补拉网络 IPAM（子网 / 网关 / IPv6）。
+///
+/// 与 `network ls` 分两条命令：ls 决定列表首屏，IPAM 只影响展开区的详情，
+/// 失败就留空（详情区显示 `--`），不能把整页打成 Error。
+fn probe_network_details(
+    window: &AppWindow,
+    runtime: &Arc<Runtime>,
+    handles: &Rc<RefCell<HashMap<String, SessionHandle>>>,
+    hub: &mut DockerHub,
+    key: &str,
+) {
+    let request = {
+        let Some(rt) = hub.hosts.get_mut(key) else { return };
+        if rt.network_details_busy || rt.networks.is_empty() {
+            return;
+        }
+        if rt.network_details.is_some() && rt.network_details_generation == rt.networks_generation {
+            return;
+        }
+        let names: Vec<String> = rt.networks.iter().map(|n| n.name.clone()).collect();
+        let elev = elevation_for(rt, window.get_docker_use_sudo(), false);
+        let password = password_for(rt, &elev);
+        let Some(cmd) = command::network_inspect(&names, &elev) else { return };
+        let Some(rx) = exec_on(handles, &rt.tab_id, cmd, password, PS_TIMEOUT, PS_MAX_OUTPUT) else {
+            return;
+        };
+        rt.network_details_busy = true;
+        rt.network_details_generation = rt.networks_generation;
+        Some((rx, rt.network_details_generation))
+    };
+    let Some((rx, generation)) = request else { return };
+    let weak = window.as_weak();
+    let key_owned = key.to_string();
+    runtime.spawn(async move {
+        let result = rx.await;
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(window) = weak.upgrade() else { return };
+            HUB.with(|hub| {
+                let mut hub = hub.borrow_mut();
+                apply_network_details(&window, &mut hub, &key_owned, generation, result);
+            });
+        });
+    });
+}
+
+fn apply_network_details(
+    window: &AppWindow,
+    hub: &mut DockerHub,
+    key: &str,
+    generation: u64,
+    result: Result<ExecResult, tokio::sync::oneshot::error::RecvError>,
+) {
+    {
+        let Some(rt) = hub.hosts.get_mut(key) else { return };
+        if rt.network_details_generation != generation {
+            return;
+        }
+        rt.network_details_busy = false;
+        let Ok(res) = result else { return };
+        if res.timed_out || res.error.is_some() || res.exit_code.unwrap_or(1) != 0 {
+            debug_failure("docker network inspect", &res);
+            return;
+        }
+        let parsed = parse::parse_network_inspect(&res.stdout);
+        rt.network_details = Some(
+            parsed
+                .rows
+                .into_iter()
+                .map(|detail| (detail.name, detail.ipam))
+                .collect(),
+        );
+    }
+    if hub.active.as_deref() == Some(key) {
+        apply_section_lists(window, hub);
+    }
 }
 
 fn apply_networks_result(
@@ -2240,6 +3778,12 @@ fn apply_networks_result(
     }
     if hub.active.as_deref() == Some(key) {
         apply_section_lists(window, hub);
+        // 列表落地后再补 IPAM：详情只影响展开区，晚到不影响首屏。
+        if hub.section == "networks"
+            && let Some(ctx) = refresh_ctx()
+        {
+            probe_network_details(window, &ctx.runtime, &ctx.handles, hub, key);
+        }
     }
 }
 
@@ -2651,12 +4195,17 @@ fn apply_section_lists(window: &AppWindow, hub: &mut DockerHub) {
                 });
                 DockerImage {
                     id: image.id.as_str().into(),
+                    // 无标签镜像用短 ID 当名字：显示 `<none>` 既不可读也没法区分两个 none。
                     name: if image.dangling {
-                        "<none>".into()
+                        parse::normalize_image_id(&image.id).into()
                     } else {
                         image.repository.as_str().into()
                     },
-                    tag: image.tag.as_str().into(),
+                    tag: if image.dangling {
+                        "—".into()
+                    } else {
+                        image.tag.as_str().into()
+                    },
                     size: image.size.as_str().into(),
                     created: image.created.as_str().into(),
                     in_use: count.is_some_and(|count| count > 0),
@@ -2678,32 +4227,52 @@ fn apply_section_lists(window: &AppWindow, hub: &mut DockerHub) {
         }
     }
     let compose_needle = hub.compose_filter.clone();
-    hub.compose_model.set_vec(
-        rt.compose_projects
-            .iter()
-            .filter(|project| {
-                compose_needle.is_empty()
-                    || project.name.to_ascii_lowercase().contains(&compose_needle)
-                    || project.config_files.to_ascii_lowercase().contains(&compose_needle)
-            })
-            .map(|project| DockerComposeRow {
-                name: project.name.as_str().into(),
-                running: project.running,
-                containers_text: compose_counts
-                    .get(project.name.as_str())
-                    .copied()
-                    .unwrap_or(project.containers.max(0) as usize)
-                    .to_string()
-                    .into(),
-                config: project.config_files.as_str().into(),
-            })
-            .collect::<Vec<_>>(),
-    );
+    // `compose ls` 只列有容器的项目；「只写了文件、没构建」的那些要补进来，
+    // 否则用户建完项目在列表里根本看不到，也没法手动启动。
+    let mut compose_rows: Vec<DockerComposeRow> = rt
+        .compose_projects
+        .iter()
+        .filter(|project| {
+            compose_needle.is_empty()
+                || project.name.to_ascii_lowercase().contains(&compose_needle)
+                || project.config_files.to_ascii_lowercase().contains(&compose_needle)
+        })
+        .map(|project| DockerComposeRow {
+            name: project.name.as_str().into(),
+            running: project.running,
+            containers_text: compose_counts
+                .get(project.name.as_str())
+                .copied()
+                .unwrap_or(project.containers.max(0) as usize)
+                .to_string()
+                .into(),
+            config: project.config_files.as_str().into(),
+        })
+        .collect();
+    for (name, config) in &rt.local_compose {
+        if rt.compose_projects.iter().any(|p| &p.name == name) {
+            continue;
+        }
+        if !compose_needle.is_empty()
+            && !name.to_ascii_lowercase().contains(&compose_needle)
+            && !config.to_ascii_lowercase().contains(&compose_needle)
+        {
+            continue;
+        }
+        compose_rows.push(DockerComposeRow {
+            name: name.as_str().into(),
+            running: false,
+            containers_text: "0".into(),
+            config: config.as_str().into(),
+        });
+    }
+    hub.compose_model.set_vec(compose_rows);
     window.set_docker_compose_list(ModelRc::from(hub.compose_model.clone()));
     window.set_docker_compose_status(rt.compose_status.key().into());
     window.set_docker_compose_error(error_text(rt.compose_failure, rt.last_mode).into());
 
     let members = rt.network_members.as_ref();
+    let details = rt.network_details.as_ref();
     hub.networks_model.set_vec(
         rt.networks
             .iter()
@@ -2712,11 +4281,26 @@ fn apply_section_lists(window: &AppWindow, hub: &mut DockerHub) {
                     .and_then(|map| map.get(&network.name))
                     .map(Vec::as_slice)
                     .unwrap_or(&[]);
+                let ipam = details.and_then(|map| map.get(&network.name));
+                let ipv6 = ipam
+                    .and_then(|ipam| ipam.ipv6)
+                    .or(network.ipv6)
+                    .map_or(-1, i32::from);
                 DockerNetworkRow {
                     name: network.name.as_str().into(),
-                    driver: network.driver.as_str().into(),
+                    // `none` 网络的驱动在 docker 里是 `null`，按参考图显示 `--`。
+                    driver: if network.driver == "null" {
+                        "--".into()
+                    } else {
+                        network.driver.as_str().into()
+                    },
                     count_text: names.len().to_string().into(),
                     containers: names.join(", ").into(),
+                    subnet: ipam.map(|ipam| ipam.subnet.as_str()).unwrap_or("").into(),
+                    gateway: ipam.map(|ipam| ipam.gateway.as_str()).unwrap_or("").into(),
+                    ipv6,
+                    show_ipam: network.has_ipam(),
+                    deletable: !DockerNetworkInfo::is_builtin_name(&network.name),
                 }
             })
             .collect::<Vec<_>>(),

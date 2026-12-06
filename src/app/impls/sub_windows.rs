@@ -520,14 +520,62 @@ pub(super) fn show_docker_log(
     let Some(log) = ensure_log(main, text) else {
         return;
     };
+    // 同一个窗口兼作「构建输出」：切回日志时把覆盖标题复位。
+    log.set_header_text("".into());
+    log.set_window_title("Docker logs".into());
     log.set_host(host.into());
     log.set_container(container.into());
     log.set_loading(loading);
     // 窗口复用时要跟着换内容；新建时 ensure_log 已经设过同值。
     log.set_log_text(text.borrow().clone().into());
-    if loading {
-        log.set_status("".into());
+    // 每次开窗都清掉上一次的底栏状态：现在是「命令回显 + 实时输出」，
+    // 残留一句「已完成」会让人以为这次也结束了。
+    log.set_status("".into());
+    sync_log_metrics(main, &log);
+    if log.window().is_visible() {
+        return;
     }
+    let _ = log.show();
+    place_child_deferred(main, log.as_ref());
+    request_first_frame(log.window());
+    let f1 = log.as_weak();
+    slint::Timer::single_shot(std::time::Duration::from_millis(50), move || {
+        if let Some(w) = f1.upgrade() {
+            request_first_frame(w.window());
+        }
+    });
+    let f2 = log.as_weak();
+    slint::Timer::single_shot(std::time::Duration::from_millis(200), move || {
+        if let Some(w) = f2.upgrade() {
+            request_first_frame(w.window());
+        }
+    });
+    log.window().with_winit_window(|ww| ww.focus_window());
+}
+
+/// 通用「输出窗」：复用日志窗，但标题由调用方给（如「构建 - test」）。
+///
+/// 构建 / 启动这类会打印较长过程的操作走它：先开窗显示加载中，结果回来再整段回填。
+pub(super) fn show_output_window(
+    main: &AppWindow,
+    text: &Rc<RefCell<String>>,
+    host: &str,
+    title: &str,
+    loading: bool,
+) {
+    let Some(log) = ensure_log(main, text) else {
+        return;
+    };
+    log.set_header_text(title.into());
+    log.set_window_title(title.into());
+    log.set_host(host.into());
+    log.set_container("".into());
+    log.set_loading(loading);
+    log.set_truncated(false);
+    log.set_log_text(text.borrow().clone().into());
+    // 每次开窗都清掉上一次的底栏状态：现在是「命令回显 + 实时输出」，
+    // 残留一句「已完成」会让人以为这次也结束了。
+    log.set_status("".into());
     sync_log_metrics(main, &log);
     if log.window().is_visible() {
         return;

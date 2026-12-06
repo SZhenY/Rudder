@@ -1,0 +1,297 @@
+//! Compose 项目详情：概要 + 服务容器清单 + 底部操作条。
+//!
+//! 应用内模态，卡片实心（`bg-panel-solid`），壁纸半透明时也不会透出列表。
+
+import { Theme, AnimationSettings } from "../theme.slint";
+import { IconText } from "../components/text.slint";
+import { StateSurface } from "../components/interactive.slint";
+import { ScrollView } from "std-widgets.slint";
+import { DockerComposeServiceRow } from "types.slint";
+
+component DetailHead inherits Rectangle {
+    height: 24px * Theme.ui-zoom;
+    background: Theme.bg-panel-alt;
+
+    HorizontalLayout {
+        padding-left: Theme.sp-10;
+        padding-right: Theme.sp-10;
+        spacing: Theme.sp-8;
+        Text { text: @tr("Name"); font-size: Theme.fs-xs; color: Theme.text-muted; vertical-alignment: center; horizontal-stretch: 4; overflow: elide; }
+        Text { text: @tr("Service"); font-size: Theme.fs-xs; color: Theme.text-muted; vertical-alignment: center; width: 84px * Theme.ui-zoom; overflow: elide; }
+        Text { text: @tr("State"); font-size: Theme.fs-xs; color: Theme.text-muted; vertical-alignment: center; width: 68px * Theme.ui-zoom; overflow: elide; }
+        Text { text: @tr("Ports"); font-size: Theme.fs-xs; color: Theme.text-muted; vertical-alignment: center; horizontal-stretch: 3; overflow: elide; }
+    }
+}
+
+export component DockerComposeDetail inherits Rectangle {
+    in property <bool> open: false;
+    in property <string> title;
+    in property <string> meta;
+    in property <bool> running: false;
+    /// 配置文件：路径 + 内容（只读展示，内容由 `cat` 取回）。
+    in property <string> file-path;
+    in property <string> file-text;
+    in property <bool> file-loading: false;
+    in property <string> file-error;
+    in property <bool> loading: false;
+    in property <string> error-text;
+    in property <[DockerComposeServiceRow]> services;
+
+    callback close();
+    /// 0 启动 / 1 停止 / 2 重启 / 3 删除。
+    callback action(int);
+    callback logs(string);
+
+    visible: self.open;
+    background: #00000066;
+
+    // 点遮罩关闭。
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => { root.close(); }
+    }
+
+    card := Rectangle {
+        width: min(parent.width - 40px * Theme.ui-scale, 640px * Theme.ui-zoom);
+        height: min(parent.height - 40px * Theme.ui-scale, 580px * Theme.ui-zoom);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        background: Theme.bg-panel-solid;
+        border-radius: Theme.radius-lg;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        drop-shadow-blur: Theme.card-shadow-blur;
+        drop-shadow-color: Theme.card-shadow-color;
+
+        // 吞掉卡片内的点击，避免落到遮罩上。
+        TouchArea { width: 100%; height: 100%; }
+
+        VerticalLayout {
+            padding: Theme.sp-16;
+            spacing: Theme.sp-10;
+
+            // 标题行
+            HorizontalLayout {
+                spacing: Theme.sp-8;
+                Text {
+                    text: root.title;
+                    font-size: Theme.fs-lg;
+                    font-weight: 600;
+                    color: Theme.text-primary;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+                close-btn := Rectangle {
+                    width: 24px * Theme.ui-zoom;
+                    height: 24px * Theme.ui-zoom;
+                    border-radius: Theme.radius-sm;
+                    background: close-ta.has-hover ? Theme.state-hover : transparent;
+                    IconText { text: "\u{E5CD}"; font-size: 13px * Theme.ui-zoom; color: Theme.text-secondary; centered: true; }
+                    close-ta := TouchArea { mouse-cursor: pointer; clicked => { root.close(); } }
+                }
+            }
+
+            Text {
+                text: root.meta;
+                font-size: Theme.fs-xs;
+                color: Theme.text-muted;
+                wrap: word-wrap;
+                line-height-factor: 1.4;
+            }
+
+            // 服务清单：固定高，把剩余高度留给配置文件。
+            Rectangle {
+                height: 140px * Theme.ui-zoom;
+                border-radius: Theme.radius-sm;
+                border-width: 1px;
+                border-color: Theme.border-subtle;
+                background: Theme.bg-panel;
+                clip: true;
+
+                if root.loading : Text {
+                    width: parent.width;
+                    height: parent.height;
+                    text: @tr("Loading…");
+                    font-size: Theme.fs-sm;
+                    color: Theme.text-muted;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+
+                if !root.loading && root.error-text != "" : Text {
+                    x: Theme.sp-12;
+                    y: Theme.sp-12;
+                    width: max(1px, parent.width - 2 * Theme.sp-12);
+                    text: root.error-text;
+                    font-size: Theme.fs-sm;
+                    color: Theme.danger;
+                    wrap: word-wrap;
+                }
+
+                if !root.loading && root.error-text == "" : VerticalLayout {
+                    DetailHead { }
+                    Rectangle { height: 1px; background: Theme.border-subtle; }
+
+                    // 没有容器时把 compose 文件位置一并显示，避免只剩一句空态。
+                    if root.services.length == 0 : VerticalLayout {
+                        vertical-stretch: 1;
+                        alignment: center;
+                        spacing: Theme.sp-6;
+                        Text {
+                            text: @tr("No containers in this project");
+                            font-size: Theme.fs-sm;
+                            color: Theme.text-secondary;
+                            horizontal-alignment: center;
+                        }
+                        Text {
+                            text: root.meta;
+                            font-size: Theme.fs-xs;
+                            color: Theme.text-muted;
+                            horizontal-alignment: center;
+                            overflow: elide;
+                            max-width: parent.width - 2 * Theme.sp-16;
+                        }
+                    }
+
+                    if root.services.length > 0 : ScrollView {
+                        vertical-stretch: 1;
+                        content-width: self.visible-width;
+                        content-height: max(self.visible-height, root.services.length * 30px * Theme.ui-zoom);
+
+                        VerticalLayout {
+                            for service in root.services : Rectangle {
+                                height: 30px * Theme.ui-zoom;
+                                background: row-ta.has-hover ? Theme.state-hover : transparent;
+                                row-ta := TouchArea { }
+                                HorizontalLayout {
+                                    padding-left: Theme.sp-10;
+                                    padding-right: Theme.sp-10;
+                                    spacing: Theme.sp-8;
+                                    cross-axis-alignment: center;
+                                    Text { text: service.name; font-size: Theme.fs-sm; color: Theme.text-primary; vertical-alignment: center; horizontal-stretch: 4; overflow: elide; }
+                                    Text { text: service.service; font-size: Theme.fs-xs; color: Theme.text-secondary; vertical-alignment: center; width: 84px * Theme.ui-zoom; overflow: elide; }
+                                    HorizontalLayout {
+                                        width: 68px * Theme.ui-zoom;
+                                        spacing: Theme.sp-4;
+                                        cross-axis-alignment: center;
+                                        Rectangle {
+                                            width: 6px * Theme.ui-zoom;
+                                            height: 6px * Theme.ui-zoom;
+                                            border-radius: 3px * Theme.ui-zoom;
+                                            background: service.running ? Theme.success : Theme.text-muted;
+                                        }
+                                        Text { text: service.state; font-size: Theme.fs-xs; color: service.running ? Theme.success : Theme.text-muted; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                                    }
+                                    Text { text: service.ports == "" ? "--" : service.ports; font-size: Theme.fs-xs; color: Theme.text-muted; vertical-alignment: center; horizontal-stretch: 3; overflow: elide; }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 配置文件内容（docker-compose.yml）
+            Rectangle {
+                vertical-stretch: 1;
+                min-height: 120px * Theme.ui-zoom;
+                border-radius: Theme.radius-sm;
+                border-width: 1px;
+                border-color: Theme.border-subtle;
+                background: Theme.bg-panel;
+                clip: true;
+
+                VerticalLayout {
+                    // 标题条：显示实际路径，让用户知道看的是哪个文件。
+                    Rectangle {
+                        height: 24px * Theme.ui-zoom;
+                        background: Theme.bg-panel-alt;
+
+                        Text {
+                            x: Theme.sp-10;
+                            width: max(1px, parent.width - 2 * Theme.sp-10);
+                            height: parent.height;
+                            text: root.file-path == "" ? @tr("Compose file") : root.file-path;
+                            font-size: Theme.fs-xs;
+                            color: Theme.text-muted;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                    Rectangle { height: 1px; background: Theme.border-subtle; }
+
+                    if root.file-loading : Text {
+                        vertical-stretch: 1;
+                        text: @tr("Loading…");
+                        font-size: Theme.fs-sm;
+                        color: Theme.text-muted;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    if !root.file-loading && root.file-error != "" : Text {
+                        vertical-stretch: 1;
+                        text: root.file-error;
+                        font-size: Theme.fs-sm;
+                        color: Theme.danger;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                    }
+
+                    if !root.file-loading && root.file-error == "" && root.file-text != "" : Rectangle {
+                        vertical-stretch: 1;
+                        clip: true;
+
+                        ScrollView {
+                            content-width: max(self.visible-width, file-input.preferred-width + 16px * Theme.ui-scale);
+                            content-height: max(self.visible-height, file-input.preferred-height + 16px * Theme.ui-scale);
+                            file-input := TextInput {
+                                input-method-hints: Theme.plain-input-hints;
+                                x: 8px * Theme.ui-scale;
+                                y: 8px * Theme.ui-scale;
+                                width: max(parent.visible-width - 16px * Theme.ui-scale, self.preferred-width);
+                                height: self.preferred-height;
+                                text: root.file-text;
+                                read-only: true;
+                                single-line: false;
+                                wrap: no-wrap;
+                                color: Theme.text-primary;
+                                font-family: Theme.font-mono;
+                                font-size: Theme.fs-sm;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 操作条
+            HorizontalLayout {
+                spacing: Theme.sp-8;
+                alignment: end;
+
+                StateSurface {
+                    width: 76px * Theme.ui-zoom; height: 28px * Theme.ui-zoom; radius: Theme.radius-sm; outlined: true;
+                    clicked => { root.action(root.running ? 1 : 0); }
+                    Text { text: root.running ? @tr("Stop") : @tr("Start"); font-size: Theme.fs-sm; color: Theme.text-secondary; horizontal-alignment: center; vertical-alignment: center; }
+                }
+                StateSurface {
+                    width: 76px * Theme.ui-zoom; height: 28px * Theme.ui-zoom; radius: Theme.radius-sm; outlined: true;
+                    clicked => { root.logs(root.title); }
+                    Text { text: @tr("Logs"); font-size: Theme.fs-sm; color: Theme.text-secondary; horizontal-alignment: center; vertical-alignment: center; }
+                }
+                StateSurface {
+                    width: 76px * Theme.ui-zoom; height: 28px * Theme.ui-zoom; radius: Theme.radius-sm; outlined: true;
+                    clicked => { root.action(2); }
+                    Text { text: @tr("Restart"); font-size: Theme.fs-sm; color: Theme.text-secondary; horizontal-alignment: center; vertical-alignment: center; }
+                }
+                StateSurface {
+                    width: 76px * Theme.ui-zoom; height: 28px * Theme.ui-zoom; radius: Theme.radius-sm; outlined: true;
+                    clicked => { root.close(); }
+                    Text { text: @tr("Close"); font-size: Theme.fs-sm; color: Theme.text-secondary; horizontal-alignment: center; vertical-alignment: center; }
+                }
+            }
+        }
+    }
+}

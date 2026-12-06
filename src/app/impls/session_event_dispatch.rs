@@ -414,6 +414,8 @@ pub(crate) fn apply_session_event_to_window<'a>(
         } => {
             let detail = transfer_detail(state, msg.as_str(), transferred, total);
             let percent = transfer_percent(state, transferred, total);
+            // 镜像导入弹窗要自己的进度条：同一事件按 id 前缀旁路一份。
+            crate::app::docker::on_transfer(win, &id, percent, state, &detail);
             let rec = TransferInfo {
                 id: id.clone().into(),
                 name: name.into(),

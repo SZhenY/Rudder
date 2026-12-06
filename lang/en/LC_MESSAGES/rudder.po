@@ -1094,3 +1094,296 @@ msgstr "Created"
 msgid "Tag"
 msgstr "Tag"
 
+
+# Docker 网络页（列表详情 + 新增网络弹窗）
+
+msgid "Subnet"
+msgstr "Subnet"
+
+msgid "Gateway"
+msgstr "Gateway"
+
+msgid "IPv6"
+msgstr "IPv6"
+
+msgid "Enabled"
+msgstr "Enabled"
+
+msgid "Disabled"
+msgstr "Disabled"
+
+msgid "Delete network"
+msgstr "Delete network"
+
+msgid "Remove network?"
+msgstr "Remove network?"
+
+msgid "Network name"
+msgstr "Network name"
+
+msgid "Parent interface"
+msgstr "Parent interface"
+
+msgid "Ipvlan mode"
+msgstr "Ipvlan mode"
+
+msgid "IP range"
+msgstr "IP range"
+
+msgid "Enable IPv6"
+msgstr "Enable IPv6"
+
+msgid "Add network"
+msgstr "Add network"
+
+msgid "Creating…"
+msgstr "Creating…"
+
+msgid "Please enter a network name"
+msgstr "Please enter a network name"
+
+msgid "Please enter a subnet"
+msgstr "Please enter a subnet"
+
+msgid "Please enter a gateway"
+msgstr "Please enter a gateway"
+
+msgid "Please enter an IP range"
+msgstr "Please enter an IP range"
+
+msgid "Subnet and gateway can be left empty."
+msgstr "Subnet and gateway can be left empty."
+
+msgid "This cannot be undone. If containers are still attached, disconnect them first."
+msgstr "This cannot be undone. If containers are still attached, disconnect them first."
+
+# Docker 新建网络弹窗（四段 IP 输入 + 实时校验）
+
+msgid "Start IP"
+msgstr "Start IP"
+
+msgid "End IP"
+msgstr "End IP"
+
+msgid "Prefix"
+msgstr "Prefix"
+
+msgid "Each part must be 0–255"
+msgstr "Each part must be 0–255"
+
+msgid "Prefix must be 1–32"
+msgstr "Prefix must be 1–32"
+
+msgid "Please enter a prefix"
+msgstr "Please enter a prefix"
+
+msgid "Fill in all four parts"
+msgstr "Fill in all four parts"
+
+msgid "e.g. app-net"
+msgstr "e.g. app-net"
+
+msgid "e.g. eth0"
+msgstr "e.g. eth0"
+
+msgid "Use 2–128 characters"
+msgstr "Use 2–128 characters"
+
+msgid "Fill in both the start and end IP"
+msgstr "Fill in both the start and end IP"
+
+msgid "The start IP must not be greater than the end IP"
+msgstr "The start IP must not be greater than the end IP"
+
+msgid "The start and end must form one complete subnet block (e.g. .0–.255)"
+msgstr "The start and end must form one complete subnet block (e.g. .0–.255)"
+
+msgid "The subnet must be a network address"
+msgstr "The subnet must be a network address"
+
+msgid "The gateway must be inside the subnet"
+msgstr "The gateway must be inside the subnet"
+
+msgid "The IP range must be inside the subnet"
+msgstr "The IP range must be inside the subnet"
+
+msgid "An IP range requires a subnet"
+msgstr "An IP range requires a subnet"
+
+msgid "Subnet, gateway and IP range can be left empty."
+msgstr "Subnet, gateway and IP range can be left empty."
+
+# Docker 网络分配池（起始 IP + 池前缀）
+
+msgid "Pool prefix"
+msgstr "Pool prefix"
+
+msgid "Pool"
+msgstr "Pool"
+
+msgid "An IP pool requires a subnet"
+msgstr "An IP pool requires a subnet"
+
+msgid "The pool prefix must be ≥ the subnet prefix"
+msgstr "The pool prefix must be ≥ the subnet prefix"
+
+msgid "The start IP must be aligned to the pool size"
+msgstr "The start IP must be aligned to the pool size"
+
+msgid "The pool must be inside the subnet"
+msgstr "The pool must be inside the subnet"
+
+msgid "Fill in both the start IP and the pool prefix"
+msgstr "Fill in both the start IP and the pool prefix"
+
+msgid "Subnet, gateway and IP pool can be left empty."
+msgstr "Subnet, gateway and IP pool can be left empty."
+
+# Docker Compose 页（列表操作 + 新建项目弹窗 + 详情）
+
+msgid "Details"
+msgstr "Details"
+
+msgid "Delete project"
+msgstr "Delete project"
+
+msgid "Delete project?"
+msgstr "Delete project?"
+
+msgid "Project name"
+msgstr "Project name"
+
+msgid "Source"
+msgstr "Source"
+
+msgid "Upload docker-compose.yml"
+msgstr "Upload docker-compose.yml"
+
+msgid "Create docker-compose.yml"
+msgstr "Create docker-compose.yml"
+
+msgid "No file selected"
+msgstr "No file selected"
+
+msgid "Select file"
+msgstr "Select file"
+
+msgid "Start after creation"
+msgstr "Start after creation"
+
+msgid "Service"
+msgstr "Service"
+
+msgid "State"
+msgstr "State"
+
+msgid "No containers in this project"
+msgstr "No containers in this project"
+
+msgid "Only .yml / .yaml, up to 1MB"
+msgstr "Only .yml / .yaml, up to 1MB"
+
+msgid "e.g. myapp"
+msgstr "e.g. myapp"
+
+msgid "e.g. /opt/myapp"
+msgstr "e.g. /opt/myapp"
+
+msgid "The file is written to <path>/docker-compose.yml; an existing file is overwritten"
+msgstr "The file is written to <path>/docker-compose.yml; an existing file is overwritten"
+
+msgid "Lowercase letters, digits, \"-\" and \"_\" only"
+msgstr "Lowercase letters, digits, \"-\" and \"_\" only"
+
+msgid "This stops and removes the containers and networks of this project and deletes its docker-compose.yml. Volumes are kept."
+msgstr "This stops and removes the containers and networks of this project and deletes its docker-compose.yml. Volumes are kept."
+
+msgid "Compose file"
+msgstr "Compose file"
+
+msgid "From URL"
+msgstr "From URL"
+
+msgid "Import image file"
+msgstr "Import image file"
+
+msgid "Remove unused images"
+msgstr "Remove unused images"
+
+msgid "Export image"
+msgstr "Export image"
+
+msgid "Remove image"
+msgstr "Remove image"
+
+msgid "Add image from URL"
+msgstr "Add image from URL"
+
+msgid "e.g. nginx, redis:7, or a Docker Hub page URL"
+msgstr "e.g. nginx, redis:7, or a Docker Hub page URL"
+
+msgid "User (optional)"
+msgstr "User (optional)"
+
+msgid "registry user"
+msgstr "registry user"
+
+msgid "Password (optional)"
+msgstr "Password (optional)"
+
+msgid "password"
+msgstr "password"
+
+msgid "Keep login after pulling (for repeated private pulls)"
+msgstr "Keep login after pulling (for repeated private pulls)"
+
+msgid "Fill in both the user name and the password"
+msgstr "Fill in both the user name and the password"
+
+msgid "Credentials are only used for this pull; by default they are removed afterwards"
+msgstr "Credentials are only used for this pull; by default they are removed afterwards"
+
+msgid "Pull"
+msgstr "Pull"
+
+msgid "Pulling…"
+msgstr "Pulling…"
+
+msgid "Only .tar / .tar.gz / .tgz / .tar.zst, up to 8GB"
+msgstr "Only .tar / .tar.gz / .tgz / .tar.zst, up to 8GB"
+
+msgid "Choose file"
+msgstr "Choose file"
+
+msgid "The archive is uploaded to /tmp, loaded, then deleted"
+msgstr "The archive is uploaded to /tmp, loaded, then deleted"
+
+msgid "Importing…"
+msgstr "Importing…"
+
+msgid "Import"
+msgstr "Import"
+
+msgid "Remove unused images?"
+msgstr "Remove unused images?"
+
+msgid "This removes every image not used by any container, including tagged ones. This cannot be undone."
+msgstr "This removes every image not used by any container, including tagged ones. This cannot be undone."
+
+msgid "Images in use by containers will be skipped"
+msgstr "Images in use by containers will be skipped"
+
+msgid "I understand"
+msgstr "I understand"
+
+msgid "Removing…"
+msgstr "Removing…"
+
+msgid "Remove image?"
+msgstr "Remove image?"
+
+msgid "Containers that still use this image keep running, but the image can no longer be restored from the host."
+msgstr "Containers that still use this image keep running, but the image can no longer be restored from the host."
+
+msgid "Nothing can be removed right now"
+msgstr "Nothing can be removed right now"

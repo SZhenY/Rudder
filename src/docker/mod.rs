@@ -18,5 +18,5 @@ pub(crate) mod classify;
 pub(crate) use failure::DockerFailure;
 pub(crate) use model::{
     ComposeProjectInfo, ContainerState, DockerContainerInfo, DockerHostKey, DockerImageInfo,
-    DockerNetworkInfo, HostStatus, RegistryRepo,
+    DockerNetworkInfo, HostStatus, NetworkIpam, RegistryRepo,
 };

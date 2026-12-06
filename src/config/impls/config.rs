@@ -2147,6 +2147,14 @@ impl ConfigStore {
         self.cache.layout.docker_use_sudo = enabled;
     }
 
+    pub fn docker_export_meta(&self) -> bool {
+        self.cache.layout.docker_export_meta
+    }
+
+    pub fn set_docker_export_meta(&mut self, enabled: bool) {
+        self.cache.layout.docker_export_meta = enabled;
+    }
+
     pub fn quick_panel_open(&self) -> bool {
         self.cache.layout.quick_panel_open
     }

@@ -95,6 +95,11 @@ export global Theme {
     out property <brush> bg-popup:   frost(base-bg-elevated, max(0.95, root.panel-alpha));
     // 表单控件承载面（输入框 / 分段按钮）：同样保底，避免低 alpha 时彻底透明。
     out property <brush> bg-control: frost(base-bg-panel,    max(0.88, root.panel-alpha));
+    // 实心弹窗面：与 bg-panel 同色同染色，但 alpha 恒为 1 —— 需要"绝不透下层"的
+    // 卡片（新建网络 / 凭据）用它，壁纸开到最透时也不透。
+    out property <brush> bg-panel-solid: frost(base-bg-panel, 1.0);
+    // 实心控件面：嵌在 bg-panel-solid 卡里的输入框，靠一档明度差保持层次。
+    out property <brush> bg-control-solid: frost(base-bg-panel-alt, 1.0);
     // 阅读型子窗（日志 / 端口映射）的正文底：不透明度下限 0.90，壁纸再透也不压字。
     out property <brush> bg-reading: frost(base-bg-panel,    max(0.90, root.panel-alpha));
 

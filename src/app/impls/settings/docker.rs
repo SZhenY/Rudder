@@ -17,6 +17,7 @@ fn reload_mcp(store: &Store) {
 pub(crate) fn bind(w: &AppWindow, store: &Store) {
     w.set_docker_auto_discover(store.borrow().docker_auto_discover());
     w.set_docker_use_sudo(store.borrow().docker_use_sudo());
+    w.set_docker_export_meta(store.borrow().docker_export_meta());
 
     let weak = w.as_weak();
     let store_auto = store.clone();
@@ -26,6 +27,15 @@ pub(crate) fn bind(w: &AppWindow, store: &Store) {
             w.set_docker_auto_discover(enabled);
             // 开关的下降沿要把已自动打开的标签收掉，上升沿要补开；统一刷新一次。
             w.invoke_refresh_docker();
+        }
+    });
+
+    let weak = w.as_weak();
+    let store_meta = store.clone();
+    w.on_set_docker_export_meta(move |enabled| {
+        persist(&store_meta, |s| s.set_docker_export_meta(enabled));
+        if let Some(w) = weak.upgrade() {
+            w.set_docker_export_meta(enabled);
         }
     });
 
@@ -42,17 +52,20 @@ pub(crate) fn bind(w: &AppWindow, store: &Store) {
     });
 }
 
-/// 「还原本页默认」：自动探索恢复为开，sudo 恢复为开。
+/// 「还原本页默认」：自动探索 / sudo / 导出元数据都恢复为开。
 pub(crate) fn reset(w: &AppWindow, store: &Store) {
     let fresh = fresh_config().layout;
     let auto = fresh.docker_auto_discover;
     let sudo = fresh.docker_use_sudo;
+    let meta = fresh.docker_export_meta;
     persist(store, |s| {
         s.set_docker_auto_discover(auto);
         s.set_docker_use_sudo(sudo);
+        s.set_docker_export_meta(meta);
     });
     reload_mcp(store);
     w.set_docker_auto_discover(auto);
     w.set_docker_use_sudo(sudo);
+    w.set_docker_export_meta(meta);
     w.invoke_refresh_docker();
 }

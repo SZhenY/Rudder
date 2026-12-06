@@ -84,13 +84,49 @@ impl ComposeProjectInfo {
     }
 }
 
-/// `docker network ls` 的一行 + `network inspect` 关联的容器名。
+/// `docker compose ps --format json` 的一行（一个服务容器）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ComposeServiceInfo {
+    pub(crate) name: String,
+    pub(crate) service: String,
+    /// `running` / `exited` / `created` …
+    pub(crate) state: String,
+    pub(crate) image: String,
+    /// `0.0.0.0:8080->80/tcp`，多段逗号分隔；无映射时为空。
+    pub(crate) ports: String,
+}
+
+/// `docker network ls` 的一行；IPAM 细节来自 `network inspect`（见 `NetworkIpam`）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DockerNetworkInfo {
     pub(crate) id: String,
     pub(crate) name: String,
     pub(crate) driver: String,
     pub(crate) scope: String,
+    /// `ls --format` 的 `IPv6`；老版本 docker 缺该字段时为 None（不默认成「已禁用」）。
+    pub(crate) ipv6: Option<bool>,
+    /// `ls --format` 的 `Internal`，缺省 false。
+    pub(crate) internal: bool,
+}
+
+impl DockerNetworkInfo {
+    /// 内置网络由 docker 自己创建，不可删除、也不可用作新建名称。
+    pub(crate) fn is_builtin_name(name: &str) -> bool {
+        matches!(name, "bridge" | "host" | "none")
+    }
+
+    /// `host` 与 `null` 驱动没有 IPAM，详情区不显示子网 / 网关 / IPv6。
+    pub(crate) fn has_ipam(&self) -> bool {
+        self.driver != "host" && self.driver != "null"
+    }
+}
+
+/// `network inspect` 取到的地址池信息；多个 `IPAM.Config`（双栈）用 `", "` 拼接。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct NetworkIpam {
+    pub(crate) subnet: String,
+    pub(crate) gateway: String,
+    pub(crate) ipv6: Option<bool>,
 }
 
 /// Docker Hub 搜索结果。
@@ -120,6 +156,8 @@ pub(crate) struct DockerContainerInfo {
     pub(crate) created: String,
     /// `com.docker.compose.project` 标签；非 compose 容器为 `None`。
     pub(crate) compose_project: Option<String>,
+    /// `com.docker.compose.service` 标签（compose 里的服务名）。
+    pub(crate) compose_service: Option<String>,
 }
 
 /// 主机键：`user@host`。同一键的多个 SSH 会话共用一份 Docker 缓存。

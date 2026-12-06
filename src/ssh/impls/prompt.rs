@@ -191,6 +191,10 @@ pub(crate) struct ExecRequest {
     pub(crate) password: Option<crate::config::Secret>,
     pub(crate) timeout: std::time::Duration,
     pub(crate) max_output_bytes: usize,
+    /// 增量输出通道；`Some` 时每读到一块就转发，供构建日志实时显示。
+    pub(crate) stream: Option<tokio::sync::mpsc::UnboundedSender<Vec<u8>>>,
+    /// 打开通道后立刻写入的数据（口令走 stdin，不进命令行）。与 `password` 互斥。
+    pub(crate) stdin: Option<Vec<u8>>,
     pub(crate) reply: tokio::sync::oneshot::Sender<ExecResult>,
 }
 
@@ -266,6 +270,14 @@ pub(crate) async fn run_exec(
         }
     };
 
+    // 通用 stdin：口令这类数据在通道打开后立刻写入并 eof（命令读到 EOF 即结束输入）。
+    // 与提权路径互斥：那边要等 sudo 打出提示再写，这里不等任何提示。
+    if !privileged && let Some(mut input) = request.stdin {
+        let _ = channel.data(&input[..]).await;
+        let _ = channel.eof().await;
+        input.zeroize();
+    }
+
     let mut stdout: Vec<u8> = Vec::new();
     let mut stderr: Vec<u8> = Vec::new();
     // 多数服务端把 exit-status 放在 EOF **之后**再发。原来遇到 EOF 直接 break，
@@ -305,6 +317,9 @@ pub(crate) async fn run_exec(
             };
             match message {
                 Some(ChannelMsg::Data { data }) => {
+                    if let Some(stream) = request.stream.as_ref() {
+                        let _ = stream.send(data.to_vec());
+                    }
                     let room = request.max_output_bytes.saturating_sub(stdout.len());
                     if data.len() > room {
                         result.truncated = true;
@@ -326,6 +341,9 @@ pub(crate) async fn run_exec(
                 Some(ChannelMsg::ExtendedData { data, ext }) => {
                     if ext != 1 {
                         continue;
+                    }
+                    if let Some(stream) = request.stream.as_ref() {
+                        let _ = stream.send(data.to_vec());
                     }
                     let room = request.max_output_bytes.saturating_sub(stderr.len());
                     if data.len() > room {

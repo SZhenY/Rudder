@@ -170,6 +170,10 @@ pub struct LayoutSettings {
     ///
     /// 开启后仅在免密 sudo 可用或配置了提权凭据时才提权；能直连 docker 时自动跳过。
     pub docker_use_sudo: bool,
+    /// 导出镜像时是否在归档旁另存一份 `<归档>.meta.json`（名称 / 标签 / ID / 详情）。
+    ///
+    /// 关闭后只导出 .tar；导入端仍能按归档内的 RepoTags 还原名字，但少了详情与兜底。
+    pub docker_export_meta: bool,
     /// 窗口尺寸（逻辑像素；0 = 未设置 → 用内置默认）。
     pub window_width: f32,
     pub window_height: f32,
@@ -191,6 +195,7 @@ impl Default for LayoutSettings {
             quick_panel_width: 260.0,
             docker_auto_discover: true,
             docker_use_sudo: true,
+            docker_export_meta: true,
             window_width: 0.0,
             window_height: 0.0,
         }

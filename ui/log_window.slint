@@ -27,6 +27,8 @@ export component DockerLogWindow inherits Window {
     in-out property <color> wp-base <=> Theme.wp-base;
     in-out property <bool> custom-titlebar;
     in property <string> window-title: "Docker logs";
+    /// 头部标题覆盖：构建输出等非日志场景用它（空 = "Logs · 容器名"）。
+    in property <string> header-text;
     in property <string> container;
     in property <string> host;
     in property <bool> loading: false;
@@ -110,7 +112,9 @@ export component DockerLogWindow inherits Window {
                     y: (parent.height - self.height) / 2;
                 }
                 Text {
-                    text: root.container != "" ? @tr("Logs") + " · " + root.container : @tr("Logs");
+                    text: root.header-text != ""
+                        ? root.header-text
+                        : (root.container != "" ? @tr("Logs") + " · " + root.container : @tr("Logs"));
                     color: Theme.text-primary;
                     font-size: Theme.fs-md;
                     vertical-alignment: center;

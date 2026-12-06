@@ -108,7 +108,13 @@ pub(super) async fn call(
         | "docker_start_container"
         | "docker_stop_container"
         | "docker_restart_container"
-        | "docker_remove_container" => {
+        | "docker_remove_container"
+        | "docker_list_images"
+        | "docker_pull_image"
+        | "docker_remove_image"
+        | "docker_prune_images"
+        | "docker_save_image"
+        | "docker_load_image" => {
             super::calls_docker::call(state, name, args).await
         }
         "run_action" => crate::app::mcp_ui::run_action(str_arg(args, "action")?).await,

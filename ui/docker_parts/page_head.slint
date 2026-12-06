@@ -17,10 +17,14 @@ export component DockerPageHead inherits Rectangle {
     in property <bool> action-enabled: false;
     /// 主操作用实心强调色；次要操作（例如「设置」）用描边。
     in property <bool> primary-action: true;
+    /// 刷新右侧的「…」按钮。默认关掉：只有需要额外菜单页（镜像页）才打开，
+    /// 其它页的布局与尺寸保持原样。
+    in property <bool> more-enabled: false;
 
     callback search-edited(string);
     callback refresh();
     callback action();
+    callback more();
 
     private property <bool> tight: root.width < 640px * Theme.ui-zoom;
     height: 32px * Theme.ui-zoom;
@@ -81,6 +85,20 @@ export component DockerPageHead inherits Rectangle {
                     color: Theme.text-secondary;
                     vertical-alignment: center;
                 }
+            }
+        }
+
+        if root.more-enabled : StateSurface {
+            width: 32px * Theme.ui-zoom;
+            height: 32px * Theme.ui-zoom;
+            radius: Theme.radius-sm;
+            outlined: true;
+            clicked => { root.more(); }
+            IconText {
+                text: "\u{E5D4}";
+                font-size: 16px * Theme.ui-zoom;
+                color: Theme.text-secondary;
+                centered: true;
             }
         }
 
