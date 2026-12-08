@@ -1,0 +1,491 @@
+//! 容器详情窗口：独立系统窗口，三页签（概览 / 监控 / 设置）。
+//!
+//! 数据全部由 Rust 侧备好：概览与设置是「分组 → 键值行」的扁平结构，
+//! 监控只有四条 SVG path 与四个当前值 —— 这里不做任何计算。
+
+import { Theme } from "theme.slint";
+import { Palette, ScrollView } from "std-widgets.slint";
+import { WindowTitleBar } from "components/window_shell.slint";
+import { TrendCurve } from "components/trend_curve.slint";
+import { StateSurface } from "components/interactive.slint";
+
+/// 一行键值。`mono` 用于 ID / 命令 / 路径 / 环境变量。
+export struct DetailRow {
+    label: string,
+    value: string,
+    mono: bool,
+}
+
+/// 一组键值（概览的「基本信息 / 状态」，设置的「端口 / 网络 / 存储」…）。
+export struct DetailSection {
+    title: string,
+    rows: [DetailRow],
+}
+
+component StatePill inherits Rectangle {
+    in property <string> label;
+    in property <brush> tone: Theme.text-muted;
+
+    width: pill-text.preferred-width + 16px * Theme.ui-scale;
+    height: 20px * Theme.ui-scale;
+    border-radius: Theme.radius-sm;
+    background: root.tone.with-alpha(0.14);
+
+    pill-text := Text {
+        width: parent.width;
+        height: parent.height;
+        text: root.label;
+        color: root.tone;
+        font-size: Theme.fs-xs;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+/// 只读键值表：一行一个 label / value，value 自动换行（环境变量、命令可能很长）。
+component KeyValueTable inherits VerticalLayout {
+    in property <[DetailSection]> sections;
+
+    spacing: Theme.sp-10;
+    // 高度被 ScrollView 撑满时，默认的 stretch 会把各分节之间的间距拉开；
+    // 按顶部排列，分节保持各自的内容高度。
+    alignment: start;
+
+    for section in root.sections : VerticalLayout {
+        spacing: Theme.sp-2;
+
+        Text {
+            text: section.title;
+            color: Theme.text-muted;
+            font-size: Theme.fs-xs;
+            font-weight: 600;
+            height: 18px * Theme.ui-scale;
+            vertical-alignment: center;
+        }
+
+        Rectangle {
+            background: Theme.bg-reading;
+            border-radius: Theme.radius-sm;
+            border-width: 1px;
+            border-color: Theme.border-subtle;
+            height: rows-layout.preferred-height + 2 * Theme.sp-6;
+
+            rows-layout := VerticalLayout {
+                x: Theme.sp-8;
+                y: Theme.sp-6;
+                width: parent.width - 2 * Theme.sp-8;
+                alignment: start;
+                spacing: Theme.sp-4;
+
+                for row in section.rows : HorizontalLayout {
+                    spacing: Theme.sp-8;
+                    // label 固定列宽：右侧 value 全部左对齐，扫读时不用左右跳。
+                    Text {
+                        text: row.label;
+                        width: 84px * Theme.ui-scale;
+                        color: Theme.text-secondary;
+                        font-size: Theme.fs-xs;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: row.value;
+                        horizontal-stretch: 1;
+                        color: Theme.text-primary;
+                        font-size: Theme.fs-xs;
+                        font-family: row.mono ? Theme.term-font-family : Theme.ui-font-family;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// 监控页的一张曲线卡：标题 + 当前值 + 曲线。
+component MetricCard inherits Rectangle {
+    in property <string> title;
+    in property <string> value;
+    in property <string> commands;
+    in property <brush> tone: Theme.accent;
+    in property <string> second-commands;
+    in property <brush> second-tone: Theme.success;
+    in property <string> second-value;
+    in property <string> second-label;
+    in property <bool> ready: true;
+
+    border-radius: Theme.radius-md;
+    border-width: 1px;
+    border-color: Theme.border-subtle;
+    background: Theme.bg-reading;
+    height: card-layout.preferred-height + 2 * Theme.sp-10;
+
+    card-layout := VerticalLayout {
+        x: Theme.sp-10;
+        y: Theme.sp-10;
+        width: parent.width - 2 * Theme.sp-10;
+        alignment: start;
+        spacing: Theme.sp-6;
+
+        HorizontalLayout {
+            spacing: Theme.sp-8;
+            Text {
+                text: root.title;
+                color: Theme.text-secondary;
+                font-size: Theme.fs-xs;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            if root.second-label != "" : Text {
+                text: root.second-label + " " + root.second-value;
+                color: root.second-tone;
+                font-size: Theme.fs-xs;
+                vertical-alignment: center;
+            }
+            Text {
+                text: root.value;
+                color: root.tone;
+                font-size: Theme.fs-sm;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+        }
+
+        TrendCurve {
+            commands: root.commands;
+            tone: root.tone;
+            second-commands: root.second-commands;
+            second-tone: root.second-tone;
+            chart-height: 72px * Theme.ui-scale;
+        }
+
+        if !root.ready : Text {
+            text: @tr("Collecting samples…");
+            color: Theme.text-muted;
+            font-size: Theme.fs-xs;
+            height: 16px * Theme.ui-scale;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component DockerContainerDetailWindow inherits Window {
+    in property <bool> custom-titlebar;
+    in property <string> container;
+    in property <string> host;
+    in property <string> image;
+    in property <string> state-key;
+    in property <string> state-label;
+    /// 「启动于 …」这类副标题；停止的容器显示结束时间。
+    in property <string> status-line;
+    /// 0 概览 / 1 监控 / 2 设置。
+    in-out property <int> tab: 0;
+
+    in property <[DetailSection]> overview;
+    in property <[DetailSection]> settings;
+
+    in property <bool> stats-ready;
+    in property <string> cpu-path;
+    in property <string> mem-path;
+    in property <string> net-down-path;
+    in property <string> net-up-path;
+    in property <string> cpu-value;
+    in property <string> mem-value;
+    in property <string> net-down-value;
+    in property <string> net-up-value;
+
+    // Theme 是 per-window global：独立窗口要逐项镜像。
+    in-out property <bool> dark-mode <=> Theme.dark;
+    in-out property <float> ui-scale <=> Theme.ui-scale;
+    in-out property <string> ui-font-family <=> Theme.ui-font-family;
+    in-out property <image> wallpaper-img <=> Theme.wallpaper;
+    in-out property <bool> wallpaper-active <=> Theme.wallpaper-active;
+    in-out property <color> wp-accent <=> Theme.wp-accent;
+    in-out property <color> wp-tint <=> Theme.wp-tint;
+    in-out property <color> wp-base <=> Theme.wp-base;
+    in-out property <bool> is-mac <=> Theme.is-mac;
+    in-out property <bool> accent-overridden <=> Theme.accent-overridden;
+    in-out property <color> accent-seed <=> Theme.accent-seed;
+    in-out property <bool> accent-custom <=> Theme.accent-custom;
+    in-out property <float> panel-alpha <=> Theme.panel-alpha;
+
+    callback request-close();
+    callback win-drag();
+    callback win-resize-se();
+    /// 按当前配置创建新容器（等价于行菜单「复制容器」）。
+    callback duplicate();
+
+    title: "Rudder — " + @tr("Container details");
+    icon: @image-url("../assets/icon.png");
+    no-frame: root.custom-titlebar;
+    default-font-family: Theme.ui-font-family;
+    min-width: 560px * Theme.ui-scale;
+    min-height: 420px * Theme.ui-scale;
+    preferred-width: 760px * Theme.ui-scale;
+    preferred-height: 620px * Theme.ui-scale;
+    background: Theme.window-base;
+
+    property <bool> dark-watch: root.dark-mode;
+    init => { Palette.color-scheme = dark-watch ? ColorScheme.dark : ColorScheme.light; }
+    changed dark-watch => { Palette.color-scheme = dark-watch ? ColorScheme.dark : ColorScheme.light; }
+
+    if Theme.wallpaper-active : Image {
+        x: 0; y: 0;
+        width: parent.width;
+        height: parent.height;
+        source: Theme.wallpaper;
+        image-fit: cover;
+    }
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: Theme.bg-panel;
+    }
+
+    VerticalLayout {
+        spacing: 0;
+
+        if root.custom-titlebar : WindowTitleBar {
+            title: @tr("Container details") + (root.container != "" ? "  ·  " + root.container : "");
+            bg: Theme.bg-elevated;
+            icon-size: 16px * Theme.ui-scale;
+            armed-drag: false;
+            show-min-max: false;
+            close() => { root.request-close(); }
+            drag() => { root.win-drag(); }
+        }
+
+        if !root.custom-titlebar : Rectangle {
+            height: 25px * Theme.ui-scale;
+            background: Theme.bg-panel;
+        }
+
+        // --- 头部信息卡 -------------------------------------------------
+        Rectangle {
+            background: Theme.bg-elevated;
+            height: header-layout.preferred-height + 2 * Theme.sp-10;
+
+            header-layout := VerticalLayout {
+                x: Theme.sp-16;
+                y: Theme.sp-10;
+                width: parent.width - 2 * Theme.sp-16;
+                spacing: Theme.sp-4;
+
+                HorizontalLayout {
+                    spacing: Theme.sp-8;
+                    Text {
+                        text: root.container;
+                        color: Theme.text-primary;
+                        font-size: Theme.fs-lg;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    StatePill {
+                        label: root.state-label;
+                        tone: root.state-key == "running" ? Theme.success
+                            : (root.state-key == "paused" || root.state-key == "restarting") ? Theme.warning
+                            : (root.state-key == "exited" || root.state-key == "dead") ? Theme.danger
+                            : Theme.text-muted;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: Theme.sp-12;
+                    Text {
+                        text: root.image;
+                        color: Theme.text-secondary;
+                        font-size: Theme.fs-xs;
+                        font-family: Theme.term-font-family;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    Text {
+                        text: root.status-line;
+                        color: Theme.text-muted;
+                        font-size: Theme.fs-xs;
+                        vertical-alignment: center;
+                    }
+                    if root.host != "" : Text {
+                        text: "· " + root.host;
+                        color: Theme.text-muted;
+                        font-size: Theme.fs-xs;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+
+        Rectangle { height: 1px; background: Theme.border-subtle; }
+
+        // --- 页签行 -----------------------------------------------------
+        Rectangle {
+            height: 34px * Theme.ui-scale;
+            background: Theme.bg-panel;
+
+            HorizontalLayout {
+                padding-left: Theme.sp-12;
+                padding-right: Theme.sp-12;
+                spacing: Theme.sp-2;
+                for item in [
+                    { index: 0, label: @tr("Overview") },
+                    { index: 1, label: @tr("Monitor") },
+                    { index: 2, label: @tr("Settings") },
+                ] : Rectangle {
+                    width: tab-text.preferred-width + 20px * Theme.ui-scale;
+                    height: parent.height;
+                    background: transparent;
+
+                    tab-text := Text {
+                        width: parent.width;
+                        height: parent.height;
+                        text: item.label;
+                        color: root.tab == item.index ? Theme.accent : Theme.text-secondary;
+                        font-size: Theme.fs-sm;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    // 选中态下划线贴在页签底部。
+                    Rectangle {
+                        x: Theme.sp-8;
+                        y: parent.height - 2px;
+                        width: parent.width - 2 * Theme.sp-8;
+                        height: 2px;
+                        background: Theme.accent;
+                        visible: root.tab == item.index;
+                    }
+
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.tab = item.index; }
+                    }
+                }
+            }
+        }
+
+        Rectangle { height: 1px; background: Theme.border-subtle; }
+
+        // --- 内容区 -----------------------------------------------------
+        Rectangle {
+            vertical-stretch: 1;
+            min-height: 0px;
+            background: Theme.bg-reading;
+
+            // 概览 / 设置共用一张只读表，只是分组不同。
+            if root.tab == 0 : ScrollView {
+                x: Theme.sp-12;
+                y: Theme.sp-10;
+                width: parent.width - 2 * Theme.sp-12;
+                height: parent.height - 2 * Theme.sp-10;
+                content-width: self.visible-width;
+                content-height: max(self.visible-height, overview-table.preferred-height + Theme.sp-10);
+
+                overview-table := KeyValueTable {
+                    width: max(parent.visible-width, 1px);
+                    sections: root.overview;
+                }
+            }
+
+            if root.tab == 1 : ScrollView {
+                x: Theme.sp-12;
+                y: Theme.sp-10;
+                width: parent.width - 2 * Theme.sp-12;
+                height: parent.height - 2 * Theme.sp-10;
+                content-width: self.visible-width;
+                content-height: max(self.visible-height, metric-layout.preferred-height + Theme.sp-10);
+
+                metric-layout := VerticalLayout {
+                    width: max(parent.visible-width, 1px);
+                    alignment: start;
+                    spacing: Theme.sp-10;
+
+                    MetricCard {
+                        title: @tr("CPU");
+                        value: root.cpu-value;
+                        commands: root.cpu-path;
+                        tone: Theme.accent;
+                        ready: root.stats-ready;
+                    }
+                    MetricCard {
+                        title: @tr("Memory");
+                        value: root.mem-value;
+                        commands: root.mem-path;
+                        tone: Theme.warning;
+                        ready: root.stats-ready;
+                    }
+                    MetricCard {
+                        title: @tr("Network");
+                        value: "↓ " + root.net-down-value;
+                        commands: root.net-down-path;
+                        tone: Theme.accent;
+                        second-commands: root.net-up-path;
+                        second-tone: Theme.success;
+                        second-label: "↑";
+                        second-value: root.net-up-value;
+                        ready: root.stats-ready;
+                    }
+                }
+            }
+
+            if root.tab == 2 : ScrollView {
+                x: Theme.sp-12;
+                y: Theme.sp-10;
+                width: parent.width - 2 * Theme.sp-12;
+                height: parent.height - 2 * Theme.sp-10;
+                content-width: self.visible-width;
+                content-height: max(self.visible-height, settings-layout.preferred-height + Theme.sp-10);
+
+                settings-layout := VerticalLayout {
+                    width: max(parent.visible-width, 1px);
+                    // 同上：内容不足一屏时不要拉伸（按钮会被推到最底部）。
+                    alignment: start;
+                    spacing: Theme.sp-10;
+
+                    settings-table := KeyValueTable {
+                        sections: root.settings;
+                    }
+
+                    // Docker 不支持原地改配置：只能按这份配置另建一个容器。
+                    HorizontalLayout {
+                        spacing: Theme.sp-8;
+                        Rectangle { horizontal-stretch: 1; background: transparent; }
+                        StateSurface {
+                            width: 168px * Theme.ui-zoom;
+                            height: 30px * Theme.ui-zoom;
+                            radius: Theme.radius-sm;
+                            interactive: true;
+                            clicked => { root.duplicate(); }
+                            Text {
+                                text: @tr("Create from this config");
+                                font-size: Theme.fs-sm;
+                                color: Theme.text-primary;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if root.custom-titlebar : Rectangle {
+        width: 16px * Theme.ui-zoom;
+        height: 16px * Theme.ui-zoom;
+        x: root.width - self.width;
+        y: root.height - self.height;
+        TouchArea {
+            mouse-cursor: nwse-resize;
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                    root.win-resize-se();
+                }
+            }
+        }
+        Rectangle { x: parent.width - 5px * Theme.ui-scale; y: parent.height - 5px * Theme.ui-scale; width: 2px * Theme.ui-scale; height: 2px * Theme.ui-scale; background: Theme.text-muted; }
+        Rectangle { x: parent.width - 9px * Theme.ui-scale; y: parent.height - 5px * Theme.ui-scale; width: 2px * Theme.ui-scale; height: 2px * Theme.ui-scale; background: Theme.text-muted; }
+        Rectangle { x: parent.width - 5px * Theme.ui-scale; y: parent.height - 9px * Theme.ui-scale; width: 2px * Theme.ui-scale; height: 2px * Theme.ui-scale; background: Theme.text-muted; }
+    }
+}

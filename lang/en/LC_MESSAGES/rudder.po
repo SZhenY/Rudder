@@ -1387,3 +1387,321 @@ msgstr "Containers that still use this image keep running, but the image can no 
 
 msgid "Nothing can be removed right now"
 msgstr "Nothing can be removed right now"
+
+msgid "Paused"
+msgstr "Paused"
+
+msgid "Restarting"
+msgstr "Restarting"
+
+msgid "Dead"
+msgstr "Dead"
+
+msgid "project"
+msgstr "project"
+
+msgid "Mem"
+msgstr "Mem"
+
+msgid "Terminal"
+msgstr "Terminal"
+
+msgid "Create container"
+msgstr "Create container"
+
+msgid "Advanced settings"
+msgstr "Advanced settings"
+
+msgid "must exist locally or be pullable"
+msgstr "must exist locally or be pullable"
+
+msgid "Container name"
+msgstr "Container name"
+
+msgid "Letters, digits, \"_\", \".\", \"-\" only"
+msgstr "Letters, digits, \"_\", \".\", \"-\" only"
+
+msgid "Limit resources"
+msgstr "Limit resources"
+
+msgid "CPU shares"
+msgstr "CPU shares"
+
+msgid "auto"
+msgstr "auto"
+
+msgid "Empty = no limit; e.g. 256m, 1g"
+msgstr "Empty = no limit; e.g. 256m, 1g"
+
+msgid "Start automatically on boot"
+msgstr "Start automatically on boot"
+
+msgid "mappings"
+msgstr "mappings"
+
+msgid "optional"
+msgstr "optional"
+
+msgid "remove"
+msgstr "remove"
+
+msgid "Host port empty = random"
+msgstr "Host port empty = random"
+
+msgid "Add port"
+msgstr "Add port"
+
+msgid "Custom"
+msgstr "Custom"
+
+msgid "Host"
+msgstr "Host"
+
+msgid "IPv4 (single network only)"
+msgstr "IPv4 (single network only)"
+
+msgid "Volumes"
+msgstr "Volumes"
+
+msgid "read-only"
+msgstr "read-only"
+
+msgid "Host path or volume name : container path"
+msgstr "Host path or volume name : container path"
+
+msgid "Add volume"
+msgstr "Add volume"
+
+msgid "Environment variables"
+msgstr "Environment variables"
+
+msgid "Add variable"
+msgstr "Add variable"
+
+msgid "Capabilities"
+msgstr "Capabilities"
+
+msgid "Privileged"
+msgstr "Privileged"
+
+msgid "custom"
+msgstr "custom"
+
+msgid "image default"
+msgstr "image default"
+
+msgid "Entrypoint (optional)"
+msgstr "Entrypoint (optional)"
+
+msgid "e.g. /bin/sh"
+msgstr "e.g. /bin/sh"
+
+msgid "Arguments (optional)"
+msgstr "Arguments (optional)"
+
+msgid "split on spaces"
+msgstr "split on spaces"
+
+msgid "Arguments are split on spaces; quotes are not interpreted."
+msgstr "Arguments are split on spaces; quotes are not interpreted."
+
+msgid "Basic"
+msgstr "Basic"
+
+msgid "auto start"
+msgstr "auto start"
+
+msgid "no auto start"
+msgstr "no auto start"
+
+msgid "Resources: automatic"
+msgstr "Resources: automatic"
+
+msgid "none"
+msgstr "none"
+
+msgid "random"
+msgstr "random"
+
+msgid "Environment"
+msgstr "Environment"
+
+msgid "Image must exist on the host; the container is created but not started unless you tick the box."
+msgstr "Image must exist on the host; the container is created but not started unless you tick the box."
+
+msgid "All sections are optional."
+msgstr "All sections are optional."
+
+msgid "Review the settings, then create."
+msgstr "Review the settings, then create."
+
+msgid "Back"
+msgstr "Back"
+
+msgid "Next"
+msgstr "Next"
+
+msgid "Container details"
+msgstr "Container details"
+
+msgid "Monitor"
+msgstr "Monitor"
+
+msgid "Collecting samples…"
+msgstr "Collecting samples…"
+
+msgid "CPU"
+msgstr "CPU"
+
+msgid "Loading"
+msgstr "Loading"
+
+msgid "Exited"
+msgstr "Exited"
+
+msgid "Started"
+msgstr "Started"
+
+msgid "Finished"
+msgstr "Finished"
+
+msgid "Container ID"
+msgstr "Container ID"
+
+msgid "Image ID"
+msgstr "Image ID"
+
+msgid "Entrypoint"
+msgstr "Entrypoint"
+
+msgid "PID"
+msgstr "PID"
+
+msgid "Restart count"
+msgstr "Restart count"
+
+msgid "Started at"
+msgstr "Started at"
+
+msgid "Finished at"
+msgstr "Finished at"
+
+msgid "Network mode"
+msgstr "Network mode"
+
+msgid "Restart policy"
+msgstr "Restart policy"
+
+msgid "Mapping"
+msgstr "Mapping"
+
+msgid "Basic info"
+msgstr "Basic info"
+
+msgid "Automatic (unlimited)"
+msgstr "Automatic (unlimited)"
+
+msgid "Memory limit"
+msgstr "Memory limit"
+
+msgid "No auto restart"
+msgstr "No auto restart"
+
+msgid "Mount"
+msgstr "Mount"
+
+msgid "Variable"
+msgstr "Variable"
+
+msgid "Image default"
+msgstr "Image default"
+
+msgid "Resources & restart"
+msgstr "Resources & restart"
+
+msgid "Storage"
+msgstr "Storage"
+
+msgid "Export container"
+msgstr "Export container"
+
+msgid "Export"
+msgstr "Export"
+
+msgid "Exporting…"
+msgstr "Exporting…"
+
+msgid "Duplicate container"
+msgstr "Duplicate container"
+
+msgid "Import container config"
+msgstr "Import container config"
+
+msgid "Configuration (JSON)"
+msgstr "Configuration (JSON)"
+
+msgid "Filesystem (tar)"
+msgstr "Filesystem (tar)"
+
+msgid "Choose what to export, then pick a location on this computer."
+msgstr "Choose what to export, then pick a location on this computer."
+
+msgid "A few KB: image, ports, volumes, environment, capabilities, command. Import it to recreate the container."
+msgstr "A few KB: image, ports, volumes, environment, capabilities, command. Import it to recreate the container."
+
+msgid "docker export — the container filesystem without image metadata. Can be several GB."
+msgstr "docker export — the container filesystem without image metadata. Can be several GB."
+
+msgid "The session closed; the config is unavailable"
+msgstr "The session closed; the config is unavailable"
+
+msgid "Reading the container failed"
+msgstr "Reading the container failed"
+
+msgid "Parsing the container failed"
+msgstr "Parsing the container failed"
+
+msgid "Writing the file failed"
+msgstr "Writing the file failed"
+
+msgid "Config exported"
+msgstr "Config exported"
+
+msgid "Container exported"
+msgstr "Container exported"
+
+msgid "Reading the file failed"
+msgstr "Reading the file failed"
+
+msgid "Not a valid container config"
+msgstr "Not a valid container config"
+
+msgid "This is not a Rudder container config"
+msgstr "This is not a Rudder container config"
+
+msgid "The config has no image"
+msgstr "The config has no image"
+
+msgid "Exporting the container filesystem…"
+msgstr "Exporting the container filesystem…"
+
+msgid "Exporting the container failed"
+msgstr "Exporting the container failed"
+
+msgid "Export container config"
+msgstr "Export container config"
+
+msgid "Export container filesystem"
+msgstr "Export container filesystem"
+
+msgid "Downloading failed"
+msgstr "Downloading failed"
+
+msgid "Invalid container id"
+msgstr "Invalid container id"
+
+msgid "Create from this config"
+msgstr "Create from this config"
+
+msgid "Add container"
+msgstr "Add container"

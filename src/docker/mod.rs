@@ -7,6 +7,8 @@
 pub(crate) mod model;
 #[path = "struct/failure.rs"]
 pub(crate) mod failure;
+#[path = "struct/container_config.rs"]
+pub(crate) mod container_config;
 
 #[path = "impls/command.rs"]
 pub(crate) mod command;
@@ -15,6 +17,7 @@ pub(crate) mod parse;
 #[path = "impls/classify.rs"]
 pub(crate) mod classify;
 
+pub(crate) use container_config::ContainerConfig;
 pub(crate) use failure::DockerFailure;
 pub(crate) use model::{
     ComposeProjectInfo, ContainerState, DockerContainerInfo, DockerHostKey, DockerImageInfo,

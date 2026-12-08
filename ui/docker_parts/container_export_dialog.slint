@@ -1,0 +1,113 @@
+//! 导出容器弹窗：选类型（配置 JSON / 文件系统 tar），确认后由 Rust 侧弹保存框。
+//!
+//! 只负责「选什么」，不负责「存哪里」—— rfd 是同步阻塞调用，放在回调里做。
+
+import { Theme } from "../theme.slint";
+import { GhostButton } from "../widgets.slint";
+import { StateSurface } from "../components/interactive.slint";
+import { DockerModalShell } from "dialog_shell.slint";
+
+/// 单选卡：标题 + 一句说明。
+component KindCard inherits Rectangle {
+    in property <string> title;
+    in property <string> desc;
+    in property <bool> selected: false;
+    callback picked();
+
+    height: 58px * Theme.ui-scale;
+    border-radius: Theme.radius-md;
+    border-width: 1px;
+    border-color: root.selected ? Theme.accent-solid : Theme.border-subtle;
+    background: root.selected ? Theme.accent-tint : Theme.bg-reading;
+
+    VerticalLayout {
+        padding-left: Theme.sp-10;
+        padding-right: Theme.sp-10;
+        padding-top: Theme.sp-8;
+        padding-bottom: Theme.sp-8;
+        spacing: 2px;
+
+        Text {
+            text: root.title;
+            font-size: Theme.fs-sm;
+            font-weight: 600;
+            color: Theme.text-primary;
+        }
+        Text {
+            text: root.desc;
+            font-size: Theme.fs-xs;
+            color: Theme.text-muted;
+            wrap: word-wrap;
+            overflow: elide;
+        }
+    }
+
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.picked(); }
+    }
+}
+
+export component DockerContainerExportDialog inherits Rectangle {
+    in property <string> container;
+    /// config / fs。
+    in-out property <string> kind: "config";
+
+    callback select-kind(string);
+    callback confirm();
+    callback dismiss();
+
+    DockerModalShell {
+        title: @tr("Export container") + (root.container != "" ? "  ·  " + root.container : "");
+        card-width: 480px * Theme.ui-zoom;
+        dismiss => { root.dismiss(); }
+
+        Text {
+            text: @tr("Choose what to export, then pick a location on this computer.");
+            font-size: Theme.fs-sm;
+            color: Theme.text-secondary;
+            wrap: word-wrap;
+        }
+
+        KindCard {
+            title: @tr("Configuration (JSON)");
+            desc: @tr("A few KB: image, ports, volumes, environment, capabilities, command. Import it to recreate the container.");
+            selected: root.kind == "config";
+            picked => { root.select-kind("config"); }
+        }
+
+        KindCard {
+            title: @tr("Filesystem (tar)");
+            desc: @tr("docker export — the container filesystem without image metadata. Can be several GB.");
+            selected: root.kind == "fs";
+            picked => { root.select-kind("fs"); }
+        }
+
+        HorizontalLayout {
+            spacing: Theme.sp-8;
+
+            Rectangle { horizontal-stretch: 1; background: transparent; }
+
+            GhostButton {
+                width: 76px * Theme.ui-zoom;
+                height: 30px * Theme.ui-zoom;
+                text: @tr("Cancel");
+                clicked => { root.dismiss(); }
+            }
+            StateSurface {
+                width: 96px * Theme.ui-zoom;
+                height: 30px * Theme.ui-zoom;
+                radius: Theme.radius-sm;
+                interactive: true;
+                clicked => { root.confirm(); }
+                Text {
+                    text: @tr("Export");
+                    font-size: Theme.fs-md;
+                    color: Theme.text-primary;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}

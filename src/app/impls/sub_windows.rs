@@ -14,13 +14,14 @@ use i_slint_backend_winit::WinitWindowAccessor as _;
 
 use super::resource_ui::{
     place_child_window, process_needs_root, request_first_frame, set_process_action_error,
-    sync_log_metrics, sync_port_theme, sync_proc_theme,
+    sync_detail_theme, sync_log_metrics, sync_port_theme, sync_proc_theme,
 };
 use super::settings_window;
 use super::window::schedule_slint_pointer_ungrab;
 use super::AppContext;
 use crate::ui::{
-    AppWindow, DockerLogWindow, DockerPortWindow, ProcRow, ProcWindow, SettingsWindow,
+    AppWindow, DockerContainerDetailWindow, DockerLogWindow, DockerPortWindow, ProcRow, ProcWindow,
+    SettingsWindow,
 };
 
 thread_local! {
@@ -30,6 +31,8 @@ thread_local! {
     static LOG: RefCell<Option<Rc<DockerLogWindow>>> = const { RefCell::new(None) };
     /// 端口映射窗：跟随主题，双击端口列打开。
     static PORTS: RefCell<Option<Rc<DockerPortWindow>>> = const { RefCell::new(None) };
+    /// 容器详情窗：概览 / 监控 / 设置三页签，关窗即停采样。
+    static DETAIL: RefCell<Option<Rc<DockerContainerDetailWindow>>> = const { RefCell::new(None) };
     /// 已 hide、等下一轮事件循环 drop 的窗口，按类型一个槽。
     static PENDING: RefCell<HashMap<&'static str, PendingSlot>> = RefCell::new(HashMap::new());
     /// 主窗口弱引用，供关闭子窗口后归还键盘焦点。
@@ -53,6 +56,7 @@ const KIND_PROC: &str = "proc";
 const KIND_SETTINGS: &str = "settings";
 const KIND_LOG: &str = "docker-log";
 const KIND_PORTS: &str = "docker-ports";
+const KIND_DETAIL: &str = "docker-detail";
 
 /// 延迟销毁中的窗口。不同型窗口用枚举装进同一张表。
 enum PendingWindow {
@@ -60,6 +64,7 @@ enum PendingWindow {
     Settings(Rc<SettingsWindow>),
     Log(Rc<DockerLogWindow>),
     Ports(Rc<DockerPortWindow>),
+    Detail(Rc<DockerContainerDetailWindow>),
 }
 
 type PendingSlot = Rc<RefCell<Option<PendingWindow>>>;
@@ -101,6 +106,10 @@ pub(super) fn any_visible() -> bool {
             .as_ref()
             .is_some_and(|w| w.window().is_visible())
     }) || PORTS.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .is_some_and(|w| w.window().is_visible())
+    }) || DETAIL.with(|slot| {
         slot.borrow()
             .as_ref()
             .is_some_and(|w| w.window().is_visible())
@@ -706,6 +715,107 @@ pub(super) fn release_docker_log() {
     if let Some(log) = log {
         let _ = log.hide();
         drop_after_tick(KIND_LOG, PendingWindow::Log(log));
+        super::mem::reclaim_after_release(super::mem::ReclaimReason::SubWindowClosed);
+        refocus_main_window();
+    }
+}
+
+/// 首次打开详情窗时创建并接好回调；之后（含关闭后一帧内重开）直接复用。
+///
+/// 关闭回调只负责关窗，停采样由 `docker::detail` 侧在 `release_container_detail`
+/// 前后自己完成 —— 这里不做业务判断，保持与日志窗 / 端口窗同一套生命周期。
+pub(super) fn ensure_detail(main: &AppWindow) -> Option<Rc<DockerContainerDetailWindow>> {
+    if let Some(detail) = DETAIL.with(|slot| slot.borrow().clone()) {
+        return Some(detail);
+    }
+    if let Some(PendingWindow::Detail(detail)) = take_pending(KIND_DETAIL) {
+        DETAIL.with(|slot| *slot.borrow_mut() = Some(detail.clone()));
+        return Some(detail);
+    }
+    let detail = match DockerContainerDetailWindow::new() {
+        Ok(detail) => Rc::new(detail),
+        Err(err) => {
+            tracing::error!("failed to build container detail window: {err}");
+            return None;
+        }
+    };
+    detail.set_custom_titlebar(cfg!(not(target_os = "macos")));
+    super::apply_chrome_on_first_frame(detail.as_ref());
+    detail.on_request_close(release_container_detail);
+    detail.window().on_close_requested(|| {
+        release_container_detail();
+        slint::CloseRequestResponse::HideWindow
+    });
+    {
+        let weak = detail.as_weak();
+        detail.on_win_drag(move || {
+            if let Some(w) = weak.upgrade() {
+                w.window().with_winit_window(|ww| {
+                    let _ = ww.drag_window();
+                });
+                schedule_slint_pointer_ungrab(weak.clone());
+            }
+        });
+    }
+    {
+        use i_slint_backend_winit::winit::window::ResizeDirection;
+        let weak = detail.as_weak();
+        detail.on_win_resize_se(move || {
+            if let Some(w) = weak.upgrade() {
+                w.window().with_winit_window(|ww| {
+                    let _ = ww.drag_resize_window(ResizeDirection::SouthEast);
+                });
+                schedule_slint_pointer_ungrab(weak.clone());
+            }
+        });
+    }
+    sync_detail_theme(main, &detail);
+    DETAIL.with(|slot| *slot.borrow_mut() = Some(detail.clone()));
+    Some(detail)
+}
+
+/// 显示详情窗（已可见时不动位置、不抢焦点）。
+pub(super) fn reveal_detail(main: &AppWindow, detail: &Rc<DockerContainerDetailWindow>) {
+    sync_detail_theme(main, detail);
+    if detail.window().is_visible() {
+        return;
+    }
+    let _ = detail.show();
+    place_child_deferred(main, detail.as_ref());
+    request_first_frame(detail.window());
+    let f1 = detail.as_weak();
+    slint::Timer::single_shot(std::time::Duration::from_millis(50), move || {
+        if let Some(w) = f1.upgrade() {
+            request_first_frame(w.window());
+        }
+    });
+    let f2 = detail.as_weak();
+    slint::Timer::single_shot(std::time::Duration::from_millis(200), move || {
+        if let Some(w) = f2.upgrade() {
+            request_first_frame(w.window());
+        }
+    });
+    detail.window().with_winit_window(|ww| ww.focus_window());
+}
+
+/// 已创建的详情窗弱引用；未创建时返回默认（不可升级）的 `Weak`。
+pub(super) fn detail_weak() -> slint::Weak<DockerContainerDetailWindow> {
+    DETAIL.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .map(|w| w.as_weak())
+            .unwrap_or_default()
+    })
+}
+
+/// 关闭详情窗并归还 wgpu 设备；重复调用由 `take()` 幂等吸收。
+pub(super) fn release_container_detail() {
+    let detail = DETAIL.with(|slot| slot.borrow_mut().take());
+    if let Some(detail) = detail {
+        // 采样定时器挂在 docker 侧，关窗必须一并停掉（否则会一直空转）。
+        super::docker::stop_sampling();
+        let _ = detail.hide();
+        drop_after_tick(KIND_DETAIL, PendingWindow::Detail(detail));
         super::mem::reclaim_after_release(super::mem::ReclaimReason::SubWindowClosed);
         refocus_main_window();
     }

@@ -17,6 +17,7 @@ import { DockerHostTabs } from "docker_parts/host_tabs.slint";
 import { DockerSideNav } from "docker_parts/side_nav.slint";
 import { DockerOverviewPage } from "docker_parts/overview.slint";
 import { DockerContainersPage } from "docker_parts/containers.slint";
+import { DockerContainerExportDialog } from "docker_parts/container_export_dialog.slint";
 import { DockerComposePage } from "docker_parts/compose_page.slint";
 import { DockerImagesPage } from "docker_parts/images_page.slint";
 import { DockerNetworksPage } from "docker_parts/networks_page.slint";
@@ -29,6 +30,8 @@ import { DockerComposeDetail } from "docker_parts/compose_detail.slint";
 import {
     DockerImageUrlDialog, DockerImageImportDialog, DockerImagePruneDialog,
 } from "docker_parts/image_dialogs.slint";
+import { DockerContainerDialog, ContainerDraft, NetworkChoice, CapChoice } from "docker_parts/container_dialog.slint";
+export { ContainerDraft, NetworkChoice, CapChoice } from "docker_parts/container_dialog.slint";
 import { ConfirmDialog } from "confirm_dialog.slint";
 import { SessionInfo } from "welcome_rows.slint";
 
@@ -49,6 +52,18 @@ export component DockerPage inherits Rectangle {
     in property <string> summary;
     in property <bool> page-visible: false;
     in property <string> pending-id;
+    /// 创建容器向导（草稿由 Rust 持有）。
+    in property <bool> container-dialog-open: false;
+    /// 导出容器弹窗：选配置 / 文件系统，确认后由 Rust 侧弹保存框。
+    in property <bool> container-export-open: false;
+    in property <string> container-export-name;
+    in-out property <string> container-export-kind: "config";
+    in property <bool> container-creating: false;
+    in property <string> container-create-error;
+    in property <ContainerDraft> container-draft;
+    in property <[string]> container-images;
+    in property <[NetworkChoice]> container-networks;
+    in property <[CapChoice]> container-caps;
     in property <string> action-text;
     in property <bool> action-error: false;
     in-out property <string> filter-text;
@@ -186,6 +201,22 @@ export component DockerPage inherits Rectangle {
 
     callback refresh();              // 定时器用：尊重新鲜度
     callback refresh-now();          // 按钮 / 重试用：强制刷新
+    // 创建容器向导：草稿由 Rust 持有，这里只转发编辑事件。
+    callback open-container-dialog();
+    callback import-container-config();
+    callback clone-container(string);
+    callback open-container-export(string);
+    callback container-export-kind-changed(string);
+    callback container-export-confirm();
+    callback container-export-dismiss();
+    callback container-set-field(string, string);
+    callback container-set-flag(string, bool);
+    callback container-list-add(string);
+    callback container-list-remove(string, int);
+    callback container-cell-edit(string, int, string, string);
+    callback container-toggle-item(string, string, bool);
+    callback container-submit();
+    callback container-dismiss();
     callback switch-host(string);
     callback close-host(string);
     callback select-welcome();
@@ -237,6 +268,7 @@ export component DockerPage inherits Rectangle {
     callback registry-page-next();
     callback action(string /* container id */, int /* 0=start 1=stop 2=restart 3=remove */);
     callback open-logs(string);
+    callback open-detail(string);
     callback open-terminal(string);
     /// 复制容器短 ID（12 位）。
     callback copy-id(string);
@@ -365,10 +397,15 @@ export component DockerPage inherits Rectangle {
                     summary: root.summary;
                     pending-id: root.pending-id;
                     filter-text: root.filter-text;
+                    add-container() => { root.open-container-dialog(); }
+                    import-config() => { root.import-container-config(); }
+                    clone-container(id) => { root.clone-container(id); }
+                    export-container(id) => { root.open-container-export(id); }
                     refresh-now => { root.refresh-now(); }
                     filter-changed(text) => { root.filter-changed(text); }
                     action(id, kind) => { root.action(id, kind); }
                     open-logs(id) => { root.open-logs(id); }
+                    open-detail(id) => { root.open-detail(id); }
                     open-terminal(id) => { root.open-terminal(id); }
                     copy-id(id) => { root.copy-id(id); }
                     copy-name(name) => { root.copy-name(name); }
@@ -641,6 +678,36 @@ export component DockerPage inherits Rectangle {
         confirm-label: @tr("Remove image");
         confirm => { root.image-confirm-remove(); }
         cancel => { root.image-confirm-cancel(); }
+    }
+
+    // --- 创建容器向导（整页模态）----------------------------------------
+    if root.container-dialog-open : DockerContainerDialog {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        open: true;
+        creating: root.container-creating;
+        error-text: root.container-create-error;
+        draft: root.container-draft;
+        images: root.container-images;
+        networks: root.container-networks;
+        caps: root.container-caps;
+        set-field(field, value) => { root.container-set-field(field, value); }
+        set-flag(field, value) => { root.container-set-flag(field, value); }
+        list-add(list) => { root.container-list-add(list); }
+        list-remove(list, index) => { root.container-list-remove(list, index); }
+        cell-edit(list, index, field, value) => { root.container-cell-edit(list, index, field, value); }
+        toggle-item(kind, name, on) => { root.container-toggle-item(kind, name, on); }
+        submit => { root.container-submit(); }
+        dismiss => { root.container-dismiss(); }
+    }
+
+    // --- 导出容器（整页模态）--------------------------------------------
+    if root.container-export-open : DockerContainerExportDialog {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        container: root.container-export-name;
+        kind: root.container-export-kind;
+        select-kind(kind) => { root.container-export-kind-changed(kind); }
+        confirm => { root.container-export-confirm(); }
+        dismiss => { root.container-export-dismiss(); }
     }
 
     // --- 删除容器确认（整页模态：覆盖标签栏与二级导航）------------------

@@ -305,6 +305,12 @@ pub(super) fn sync_port_theme(main: &AppWindow, port: &crate::ui::DockerPortWind
     sync_theme_base!(port, t);
 }
 
+/// 容器详情窗：与端口窗同一套主题镜像（含等宽字体，ID / 命令要用）。
+pub(super) fn sync_detail_theme(main: &AppWindow, detail: &crate::ui::DockerContainerDetailWindow) {
+    let t = main.global::<Theme>();
+    sync_theme_base!(detail, t);
+}
+
 /// 让子窗口真正画出第一帧。
 ///
 /// 根因：macOS 上新映射的第二个窗口**不会自动产生首次渲染事件**，而 Slint 的布局是

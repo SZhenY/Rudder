@@ -24,6 +24,7 @@ import { ProcWindow, ProcRow } from "proc_window.slint";
 import {
     DockerPage, DockerContainer, DockerHostTab,
     DockerImage, DockerComposeRow, DockerComposeServiceRow, DockerNetworkRow, RegistryRepoRow,
+    ContainerDraft, NetworkChoice, CapChoice,
 } from "docker_page.slint";
 import { OutputRuleItem, WslProfileInfo, AccentPreset, McpIface, McpClientRow, McpConsentRow, McpCloseRow, McpGrantRow, AuditRow } from "settings/types.slint";
 // 设置窗口是**独立 root 窗口**，由 Rust 侧 `SettingsWindow::new()` 创建 —— 与
@@ -33,8 +34,12 @@ import { OutputRuleItem, WslProfileInfo, AccentPreset, McpIface, McpClientRow, M
 import { SettingsWindow } from "settings_window.slint";
 import { DockerLogWindow } from "log_window.slint";
 import { DockerPortWindow } from "port_map_window.slint";
+import {
+    DockerContainerDetailWindow, DetailRow, DetailSection,
+} from "container_detail_window.slint";
 // Re-export so `slint::include_modules!` generates the detached Rust window types.
 export { ProcWindow, SettingsWindow, DockerLogWindow, DockerPortWindow }
+export { DockerContainerDetailWindow, DetailRow, DetailSection }
 import { LineEdit, Button, Palette } from "std-widgets.slint";
 // 「自动更新」对话框：挂在文件末尾只是为了减少改动；设置页改成独立窗口后，"谁压谁"
 // 的层级顾虑已不成立（原文说的是"必须挂在设置遮罩之后"）。
@@ -383,6 +388,17 @@ export component AppWindow inherits Window {
     in property <string> docker-cred-test-text;
     in property <bool> docker-cred-test-ok;
     in property <string> docker-pending-id;
+    // 创建容器向导（草稿由 Rust 持有）。
+    in property <bool> docker-container-dialog-open: false;
+    in property <bool> docker-container-export-open: false;
+    in property <string> docker-container-export-name;
+    in-out property <string> docker-container-export-kind: "config";
+    in property <bool> docker-container-creating: false;
+    in property <string> docker-container-create-error;
+    in property <ContainerDraft> docker-container-draft;
+    in property <[string]> docker-container-images;
+    in property <[NetworkChoice]> docker-container-networks;
+    in property <[CapChoice]> docker-container-caps;
     in property <string> docker-action-text;
     in property <bool> docker-action-error;
     // Docker 概览页：统计与 Docker 服务状态（-1 / "unknown" = 尚未采集）。
@@ -412,6 +428,21 @@ export component AppWindow inherits Window {
     callback docker-filter-changed(string);
     callback docker-section-changed(string);
     callback docker-compose-filter-changed(string);
+    callback docker-open-container-dialog();
+    callback docker-import-container-config();
+    callback docker-clone-container(string);
+    callback docker-open-container-export(string);
+    callback docker-container-export-kind-changed(string);
+    callback docker-container-export-confirm();
+    callback docker-container-export-dismiss();
+    callback docker-container-set-field(string, string);
+    callback docker-container-set-flag(string, bool);
+    callback docker-container-list-add(string);
+    callback docker-container-list-remove(string, int);
+    callback docker-container-cell-edit(string, int, string, string);
+    callback docker-container-toggle-item(string, string, bool);
+    callback docker-container-submit();
+    callback docker-container-dismiss();
     callback docker-image-filter-changed(string);
     callback docker-refresh-images();
     callback docker-image-add-url();
@@ -455,6 +486,7 @@ export component AppWindow inherits Window {
     callback docker-registry-next();
     callback docker-action(string, int);
     callback docker-open-logs(string);
+    callback docker-open-detail(string);
     callback docker-copy-id(string);
     callback docker-copy-name(string);
     callback docker-open-ports(string);
@@ -1789,6 +1821,31 @@ export component AppWindow inherits Window {
                     filter-changed(text) => { root.docker-filter-changed(text); }
                     section-changed(section) => { root.docker-section-changed(section); }
                     compose-filter-changed(text) => { root.docker-compose-filter-changed(text); }
+                    open-container-dialog() => { root.docker-open-container-dialog(); }
+                    import-container-config() => { root.docker-import-container-config(); }
+                    clone-container(id) => { root.docker-clone-container(id); }
+                    open-container-export(id) => { root.docker-open-container-export(id); }
+                    container-export-kind-changed(kind) => { root.docker-container-export-kind-changed(kind); }
+                    container-export-confirm() => { root.docker-container-export-confirm(); }
+                    container-export-dismiss() => { root.docker-container-export-dismiss(); }
+                    container-export-open: root.docker-container-export-open;
+                    container-export-name: root.docker-container-export-name;
+                    container-export-kind: root.docker-container-export-kind;
+                    container-set-field(f, v) => { root.docker-container-set-field(f, v); }
+                    container-set-flag(f, v) => { root.docker-container-set-flag(f, v); }
+                    container-list-add(l) => { root.docker-container-list-add(l); }
+                    container-list-remove(l, i) => { root.docker-container-list-remove(l, i); }
+                    container-cell-edit(l, i, f, v) => { root.docker-container-cell-edit(l, i, f, v); }
+                    container-toggle-item(k, n, on) => { root.docker-container-toggle-item(k, n, on); }
+                    container-submit() => { root.docker-container-submit(); }
+                    container-dismiss() => { root.docker-container-dismiss(); }
+                    container-dialog-open: root.docker-container-dialog-open;
+                    container-creating: root.docker-container-creating;
+                    container-create-error: root.docker-container-create-error;
+                    container-draft: root.docker-container-draft;
+                    container-images: root.docker-container-images;
+                    container-networks: root.docker-container-networks;
+                    container-caps: root.docker-container-caps;
                     image-filter-changed(text) => { root.docker-image-filter-changed(text); }
                     refresh-images() => { root.docker-refresh-images(); }
                     image-add-url() => { root.docker-image-add-url(); }
@@ -1831,6 +1888,7 @@ export component AppWindow inherits Window {
                     registry-page-next() => { root.docker-registry-next(); }
                     action(id, kind) => { root.docker-action(id, kind); }
                     open-logs(id) => { root.docker-open-logs(id); }
+                    open-detail(id) => { root.docker-open-detail(id); }
                     copy-id(id) => { root.docker-copy-id(id); }
                     copy-name(name) => { root.docker-copy-name(name); }
                     open-ports(id) => { root.docker-open-ports(id); }

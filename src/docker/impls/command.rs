@@ -130,6 +130,311 @@ pub(crate) fn ps(all: bool, elev: &Elevation) -> String {
     wrap(elev, &format!("docker ps{all} --format '{{{{json .}}}}'"))
 }
 
+// ---------------------------------------------------------------------------
+// 创建容器：把向导里的结构化输入拼成一条 `docker create`
+// ---------------------------------------------------------------------------
+
+/// 一条端口映射。`host` 为空 = 由 docker 分配随机宿主端口。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PortMap {
+    pub(crate) host: String,
+    pub(crate) container: String,
+    /// `tcp` / `udp`，空值按 tcp。
+    pub(crate) proto: String,
+}
+
+/// 一条挂载。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct VolumeMap {
+    /// 宿主绝对路径或卷名。
+    pub(crate) source: String,
+    pub(crate) target: String,
+    pub(crate) read_only: bool,
+}
+
+/// `docker create` 的输入。空字符串 / 空集合表示不下发对应参数。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ContainerSpec {
+    pub(crate) image: String,
+    pub(crate) name: String,
+    pub(crate) restart_unless_stopped: bool,
+    /// 0 = 自动（不下发 `--cpu-shares`）。
+    pub(crate) cpu_shares: u32,
+    /// 空 = 自动（不下发 `--memory`）。
+    pub(crate) memory: String,
+    pub(crate) ports: Vec<PortMap>,
+    /// `custom` / `host` / `none`。
+    pub(crate) network_mode: String,
+    /// `custom` 模式下要接入的网络名。
+    pub(crate) networks: Vec<String>,
+    pub(crate) ipv4: String,
+    pub(crate) volumes: Vec<VolumeMap>,
+    pub(crate) env: Vec<(String, String)>,
+    pub(crate) privileged: bool,
+    pub(crate) cap_add: Vec<String>,
+    pub(crate) cap_drop: Vec<String>,
+    /// 覆盖镜像的 ENTRYPOINT；空 = 用镜像自带的。
+    pub(crate) entrypoint: String,
+    /// 覆盖 CMD；空 = 用镜像自带的。
+    pub(crate) command: Vec<String>,
+}
+
+/// 容器名：与 docker 的规则一致，首字符字母数字，其余允许 `_.-`，最长 63。
+pub(crate) fn checked_container_name(name: &str) -> Result<&str, ()> {
+    let name = name.trim();
+    let bytes = name.as_bytes();
+    if bytes.is_empty() || bytes.len() > 63 {
+        return Err(());
+    }
+    if !bytes[0].is_ascii_alphanumeric() {
+        return Err(());
+    }
+    if !bytes
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+    {
+        return Err(());
+    }
+    Ok(name)
+}
+
+/// 内存上限：`256m` / `1g` / `512`（默认字节）。只允许 6m–1024g。
+fn checked_memory(raw: &str) -> Result<&str, ()> {
+    let text = raw.trim();
+    let split = text
+        .find(|c: char| !c.is_ascii_digit() && c != '.')
+        .unwrap_or(text.len());
+    let (number, unit) = text.split_at(split);
+    let Ok(value) = number.parse::<f64>() else {
+        return Err(());
+    };
+    let factor = match unit.trim().to_ascii_lowercase().as_str() {
+        "" | "b" => 1.0,
+        "k" | "kb" => 1024.0,
+        "m" | "mb" => 1024.0 * 1024.0,
+        "g" | "gb" => 1024.0 * 1024.0 * 1024.0,
+        _ => return Err(()),
+    };
+    let bytes = value * factor;
+    // docker 的最小内存限制是 6MB；上限给 1TB 兜底，防止手滑。
+    if !(6.0 * 1024.0 * 1024.0..=1024.0 * 1024.0 * 1024.0 * 1024.0).contains(&bytes) {
+        return Err(());
+    }
+    Ok(text)
+}
+
+/// 端口号：1–65535 的十进制。
+fn checked_port(raw: &str) -> Result<&str, ()> {
+    let text = raw.trim();
+    if text.is_empty() || text.len() > 5 || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(());
+    }
+    match text.parse::<u32>() {
+        Ok(port) if (1..=65535).contains(&port) => Ok(text),
+        _ => Err(()),
+    }
+}
+
+fn port_arg(port: &PortMap) -> Result<String, ()> {
+    let container = checked_port(&port.container)?;
+    let proto = match port.proto.trim().to_ascii_lowercase().as_str() {
+        "" | "tcp" => "tcp",
+        "udp" => "udp",
+        _ => return Err(()),
+    };
+    let host = port.host.trim();
+    if host.is_empty() {
+        return Ok(format!("{container}/{proto}"));
+    }
+    Ok(format!("{host}:{container}/{proto}"))
+}
+
+/// 挂载：宿主侧是绝对路径或合法卷名，容器侧必须绝对路径。
+fn volume_arg(volume: &VolumeMap) -> Result<String, ()> {
+    let source = volume.source.trim();
+    let target = checked_remote_path(&volume.target)?;
+    let source = if source.starts_with('/') {
+        checked_remote_path(source)?.to_string()
+    } else if source.is_empty()
+        || source.len() > 128
+        || !source.as_bytes()[0].is_ascii_alphanumeric()
+        || !source
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+    {
+        return Err(());
+    } else {
+        source.to_string()
+    };
+    let ro = if volume.read_only { ":ro" } else { "" };
+    Ok(shell_single_quote(&format!("{source}:{target}{ro}")))
+}
+
+/// 环境变量名：`[A-Za-z_][A-Za-z0-9_]*`。
+pub(crate) fn checked_env_key(key: &str) -> Result<&str, ()> {
+    let key = key.trim();
+    let bytes = key.as_bytes();
+    if bytes.is_empty() || bytes.len() > 128 {
+        return Err(());
+    }
+    if !(bytes[0].is_ascii_alphabetic() || bytes[0] == b'_') {
+        return Err(());
+    }
+    if !bytes
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || *b == b'_')
+    {
+        return Err(());
+    }
+    Ok(key)
+}
+
+/// capability 名：`[A-Z][A-Z0-9_]*`（如 `NET_ADMIN`）。
+fn checked_cap(cap: &str) -> Result<&str, ()> {
+    let cap = cap.trim();
+    let bytes = cap.as_bytes();
+    if bytes.is_empty() || bytes.len() > 64 || !bytes[0].is_ascii_uppercase() {
+        return Err(());
+    }
+    if !bytes
+        .iter()
+        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || *b == b'_')
+    {
+        return Err(());
+    }
+    Ok(cap)
+}
+
+/// IPv4 点分十进制。
+fn checked_ipv4(raw: &str) -> Result<&str, ()> {
+    let text = raw.trim();
+    let parts: Vec<&str> = text.split('.').collect();
+    if parts.len() != 4 {
+        return Err(());
+    }
+    for part in parts {
+        if part.is_empty() || part.len() > 3 || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(());
+        }
+        match part.parse::<u32>() {
+            Ok(value) if value <= 255 => {}
+            _ => return Err(()),
+        }
+    }
+    Ok(text)
+}
+
+/// 拼一条 `docker create`。
+///
+/// 所有自由文本（环境变量值、entrypoint、命令参数）都走单引号转义；容器名、
+/// 端口、路径、capability 全部先过白名单，避免把 UI 输入拼进 shell。
+pub(crate) fn container_create(spec: &ContainerSpec, elev: &Elevation) -> Result<String, ()> {
+    let image = checked_image_ref(&spec.image)?;
+    let name = checked_container_name(&spec.name)?;
+    let mut args = format!("docker create --name {name}");
+
+    if spec.restart_unless_stopped {
+        args.push_str(" --restart unless-stopped");
+    }
+    if spec.cpu_shares > 0 {
+        if spec.cpu_shares > 1024 {
+            return Err(());
+        }
+        args.push_str(&format!(" --cpu-shares {}", spec.cpu_shares));
+    }
+    if !spec.memory.trim().is_empty() {
+        args.push_str(&format!(" --memory {}", checked_memory(&spec.memory)?));
+    }
+    for port in &spec.ports {
+        args.push_str(&format!(" -p {}", port_arg(port)?));
+    }
+    match spec.network_mode.trim() {
+        "host" => args.push_str(" --network host"),
+        "none" => args.push_str(" --network none"),
+        _ => {
+            for network in &spec.networks {
+                args.push_str(&format!(" --network {}", checked_network_name(network)?));
+            }
+            if !spec.ipv4.trim().is_empty() {
+                // `--ip` 只对单一用户自定义网络有效。
+                if spec.networks.len() != 1 {
+                    return Err(());
+                }
+                args.push_str(&format!(" --ip {}", checked_ipv4(&spec.ipv4)?));
+            }
+        }
+    }
+    for volume in &spec.volumes {
+        args.push_str(&format!(" -v {}", volume_arg(volume)?));
+    }
+    for (key, value) in &spec.env {
+        let key = checked_env_key(key)?;
+        args.push_str(&format!(
+            " -e {}",
+            shell_single_quote(&format!("{key}={value}"))
+        ));
+    }
+    if spec.privileged {
+        args.push_str(" --privileged");
+    }
+    for cap in &spec.cap_add {
+        args.push_str(&format!(" --cap-add {}", checked_cap(cap)?));
+    }
+    for cap in &spec.cap_drop {
+        args.push_str(&format!(" --cap-drop {}", checked_cap(cap)?));
+    }
+    if !spec.entrypoint.trim().is_empty() {
+        args.push_str(&format!(
+            " --entrypoint {}",
+            shell_single_quote(spec.entrypoint.trim())
+        ));
+    }
+    // `--` 之后是镜像与 CMD：镜像名已过白名单，不会以 `-` 开头。
+    args.push_str(&format!(" -- {image}"));
+    for arg in &spec.command {
+        args.push_str(&format!(" {}", shell_single_quote(arg)));
+    }
+    Ok(wrap(elev, &args))
+}
+
+/// `docker export -o <path> -- <id>`：把容器文件系统导出成 tar（不含镜像层元数据）。
+pub(crate) fn container_export(id: &str, path: &str, elev: &Elevation) -> Result<String, ()> {
+    let id = checked_id(id)?;
+    let path = checked_remote_path(path)?;
+    Ok(wrap(elev, &format!("docker export -o {path} -- {id}")))
+}
+
+/// `docker inspect --type container -- <id>`：详情窗、克隆与导出配置共用。
+pub(crate) fn container_inspect(id: &str, elev: &Elevation) -> Result<String, ()> {
+    let id = checked_id(id)?;
+    Ok(wrap(
+        elev,
+        &format!("docker inspect --type container -- {id}"),
+    ))
+}
+
+/// `docker stats --no-stream --format '{{json .}}'`：一次拿到运行中容器的资源快照。
+///
+/// 不带 `ids` 时统计全部运行中容器（列表页）；带 `ids` 时只统计这些（详情窗）。
+/// 容器数量上限 200，避免一条命令拉太久把 exec 队列占死。
+pub(crate) fn container_stats(ids: Option<&[String]>, elev: &Elevation) -> Option<String> {
+    let mut args = String::new();
+    if let Some(ids) = ids {
+        if ids.is_empty() || ids.len() > 200 {
+            return None;
+        }
+        for id in ids {
+            let id = checked_id(id).ok()?;
+            args.push(' ');
+            args.push_str(id);
+        }
+    }
+    Some(wrap(
+        elev,
+        &format!("docker stats --no-stream --format '{{{{json .}}}}'{args}"),
+    ))
+}
+
 /// Docker Compose 项目列表（compose v2 插件）。
 ///
 /// `ls` 的 `--format` 只接受 `table | json`，不认 Go 模板：传 `{{json .}}` 会落进
@@ -1530,6 +1835,15 @@ mod tests {
         assert!(image_inspect("nginx:latest", &elev)
             .unwrap()
             .ends_with("docker image inspect -- nginx:latest"));
+        assert!(container_inspect("9f2c", &elev)
+            .unwrap()
+            .ends_with("docker inspect --type container -- 9f2c"));
+        assert!(container_inspect("bad id", &elev).is_err());
+        assert!(container_export("9f2c", "/tmp/c.tar", &elev)
+            .unwrap()
+            .ends_with("docker export -o /tmp/c.tar -- 9f2c"));
+        // 相对路径不允许（会被 docker 解释成容器内路径）。
+        assert!(container_export("9f2c", "c.tar", &elev).is_err());
         assert!(image_load("/tmp/rudder-image-1.tar", &elev)
             .unwrap()
             .ends_with("docker load -i /tmp/rudder-image-1.tar"));
@@ -1564,6 +1878,111 @@ mod tests {
             .contains("sudo -n env PATH=\"$PATH\" docker pull"));
         assert!(image_prune_all(&Elevation::su("root"))
             .contains("su - root -c '"));
+    }
+
+    #[test]
+    fn container_create_builds_a_quoted_command() {
+        let elev = direct();
+        let spec = ContainerSpec {
+            image: "nginx:latest".into(),
+            name: "web".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            container_create(&spec, &elev).unwrap(),
+            format!("{PATH_PREFIX}docker create --name web -- nginx:latest")
+        );
+
+        let full = ContainerSpec {
+            image: "alpine:3.22".into(),
+            name: "app-1".into(),
+            restart_unless_stopped: true,
+            cpu_shares: 512,
+            memory: "512m".into(),
+            ports: vec![
+                PortMap { host: "8080".into(), container: "80".into(), proto: "tcp".into() },
+                // 宿主端口留空 = docker 随机分配。
+                PortMap { host: String::new(), container: "53".into(), proto: "udp".into() },
+            ],
+            network_mode: "custom".into(),
+            networks: vec!["bridge".into()],
+            ipv4: "172.17.0.9".into(),
+            volumes: vec![VolumeMap {
+                source: "/mnt/data".into(),
+                target: "/data".into(),
+                read_only: true,
+            }],
+            env: vec![("TZ".into(), "Asia/Shanghai".into())],
+            privileged: false,
+            cap_add: vec!["NET_ADMIN".into()],
+            cap_drop: Vec::new(),
+            entrypoint: "/bin/sh".into(),
+            command: vec!["-c".into(), "echo hi".into()],
+        };
+        let cmd = container_create(&full, &elev).unwrap();
+        for expected in [
+            "--name app-1",
+            "--restart unless-stopped",
+            "--cpu-shares 512",
+            "--memory 512m",
+            "-p 8080:80/tcp",
+            "-p 53/udp",
+            "--network bridge",
+            "--ip 172.17.0.9",
+            "-v '/mnt/data:/data:ro'",
+            "-e 'TZ=Asia/Shanghai'",
+            "--cap-add NET_ADMIN",
+            "--entrypoint '/bin/sh'",
+            "-- alpine:3.22 '-c' 'echo hi'",
+        ] {
+            assert!(cmd.contains(expected), "missing {expected} in {cmd}");
+        }
+
+        // host / none 模式不传 --network 名字。
+        let host = ContainerSpec {
+            image: "alpine".into(),
+            name: "h".into(),
+            network_mode: "host".into(),
+            ..Default::default()
+        };
+        assert!(container_create(&host, &elev).unwrap().contains("--network host"));
+
+        // 白名单：名字、端口、内存、环境变量键、IPv4、capability。
+        let bad = |spec: ContainerSpec| container_create(&spec, &elev).is_err();
+        assert!(bad(ContainerSpec { image: "alpine".into(), name: "-x".into(), ..Default::default() }));
+        assert!(bad(ContainerSpec { image: "alpine".into(), name: "ok".into(), memory: "1x".into(), ..Default::default() }));
+        assert!(bad(ContainerSpec { image: "alpine".into(), name: "ok".into(), memory: "1m".into(), ..Default::default() }));
+        assert!(bad(ContainerSpec {
+            image: "alpine".into(),
+            name: "ok".into(),
+            ports: vec![PortMap { host: String::new(), container: "0".into(), proto: String::new() }],
+            ..Default::default()
+        }));
+        assert!(bad(ContainerSpec {
+            image: "alpine".into(),
+            name: "ok".into(),
+            env: vec![("1BAD".into(), "x".into())],
+            ..Default::default()
+        }));
+        assert!(bad(ContainerSpec {
+            image: "alpine".into(),
+            name: "ok".into(),
+            networks: vec!["a".into(), "b".into()],
+            ipv4: "172.17.0.9".into(),
+            ..Default::default()
+        }));
+        assert!(bad(ContainerSpec {
+            image: "alpine".into(),
+            name: "ok".into(),
+            cap_add: vec!["net_admin".into()],
+            ..Default::default()
+        }));
+        assert!(bad(ContainerSpec {
+            image: "alpine".into(),
+            name: "ok".into(),
+            volumes: vec![VolumeMap { source: "rel".into(), target: "data".into(), read_only: false }],
+            ..Default::default()
+        }));
     }
 
     #[test]

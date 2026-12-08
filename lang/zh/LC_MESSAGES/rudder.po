@@ -1409,3 +1409,321 @@ msgstr "仍在使用该镜像的容器会继续运行，但镜像将无法从主
 
 msgid "Nothing can be removed right now"
 msgstr "当前没有可清理的镜像"
+
+msgid "Paused"
+msgstr "已暂停"
+
+msgid "Restarting"
+msgstr "重启中"
+
+msgid "Dead"
+msgstr "异常"
+
+msgid "project"
+msgstr "项目"
+
+msgid "Mem"
+msgstr "内存"
+
+msgid "Terminal"
+msgstr "终端"
+
+msgid "Create container"
+msgstr "创建容器"
+
+msgid "Advanced settings"
+msgstr "高级设置"
+
+msgid "must exist locally or be pullable"
+msgstr "需本地已存在或可拉取"
+
+msgid "Container name"
+msgstr "容器名称"
+
+msgid "Letters, digits, \"_\", \".\", \"-\" only"
+msgstr "仅允许字母、数字、\"_\"、\".\"、\"-\""
+
+msgid "Limit resources"
+msgstr "资源限制"
+
+msgid "CPU shares"
+msgstr "CPU 权重"
+
+msgid "auto"
+msgstr "自动"
+
+msgid "Empty = no limit; e.g. 256m, 1g"
+msgstr "留空 = 不限制；如 256m、1g"
+
+msgid "Start automatically on boot"
+msgstr "开机自动启动"
+
+msgid "mappings"
+msgstr "条映射"
+
+msgid "optional"
+msgstr "可选"
+
+msgid "remove"
+msgstr "移除"
+
+msgid "Host port empty = random"
+msgstr "宿主端口留空 = 随机"
+
+msgid "Add port"
+msgstr "添加端口"
+
+msgid "Custom"
+msgstr "自定义"
+
+msgid "Host"
+msgstr "Host"
+
+msgid "IPv4 (single network only)"
+msgstr "IPv4（仅单网络）"
+
+msgid "Volumes"
+msgstr "存储位置"
+
+msgid "read-only"
+msgstr "只读"
+
+msgid "Host path or volume name : container path"
+msgstr "宿主路径或卷名 : 容器路径"
+
+msgid "Add volume"
+msgstr "添加挂载"
+
+msgid "Environment variables"
+msgstr "环境变量"
+
+msgid "Add variable"
+msgstr "添加变量"
+
+msgid "Capabilities"
+msgstr "功能"
+
+msgid "Privileged"
+msgstr "高权限"
+
+msgid "custom"
+msgstr "自定义"
+
+msgid "image default"
+msgstr "镜像默认"
+
+msgid "Entrypoint (optional)"
+msgstr "入口命令（选填）"
+
+msgid "e.g. /bin/sh"
+msgstr "如 /bin/sh"
+
+msgid "Arguments (optional)"
+msgstr "参数（选填）"
+
+msgid "split on spaces"
+msgstr "按空格拆分"
+
+msgid "Arguments are split on spaces; quotes are not interpreted."
+msgstr "参数按空格拆分，不解析引号。"
+
+msgid "Basic"
+msgstr "基本设置"
+
+msgid "auto start"
+msgstr "开机启动"
+
+msgid "no auto start"
+msgstr "不自动启动"
+
+msgid "Resources: automatic"
+msgstr "资源：自动"
+
+msgid "none"
+msgstr "无"
+
+msgid "random"
+msgstr "随机"
+
+msgid "Environment"
+msgstr "环境变量"
+
+msgid "Image must exist on the host; the container is created but not started unless you tick the box."
+msgstr "镜像需在主机上已存在；不勾选「创建后立即启动」时只创建不启动。"
+
+msgid "All sections are optional."
+msgstr "所有分节都可以留空。"
+
+msgid "Review the settings, then create."
+msgstr "确认以上设置后创建。"
+
+msgid "Back"
+msgstr "上一步"
+
+msgid "Next"
+msgstr "下一步"
+
+msgid "Container details"
+msgstr "容器详情"
+
+msgid "Monitor"
+msgstr "监控"
+
+msgid "Collecting samples…"
+msgstr "正在采集采样…"
+
+msgid "CPU"
+msgstr "CPU"
+
+msgid "Loading"
+msgstr "加载中"
+
+msgid "Exited"
+msgstr "已停止"
+
+msgid "Started"
+msgstr "启动于"
+
+msgid "Finished"
+msgstr "结束于"
+
+msgid "Container ID"
+msgstr "容器 ID"
+
+msgid "Image ID"
+msgstr "镜像 ID"
+
+msgid "Entrypoint"
+msgstr "入口命令"
+
+msgid "PID"
+msgstr "PID"
+
+msgid "Restart count"
+msgstr "重启次数"
+
+msgid "Started at"
+msgstr "启动于"
+
+msgid "Finished at"
+msgstr "结束于"
+
+msgid "Network mode"
+msgstr "网络模式"
+
+msgid "Restart policy"
+msgstr "重启策略"
+
+msgid "Mapping"
+msgstr "映射"
+
+msgid "Basic info"
+msgstr "基本信息"
+
+msgid "Automatic (unlimited)"
+msgstr "自动（未限制）"
+
+msgid "Memory limit"
+msgstr "内存上限"
+
+msgid "No auto restart"
+msgstr "不自动重启"
+
+msgid "Mount"
+msgstr "挂载"
+
+msgid "Variable"
+msgstr "变量"
+
+msgid "Image default"
+msgstr "使用镜像默认"
+
+msgid "Resources & restart"
+msgstr "资源与重启"
+
+msgid "Storage"
+msgstr "存储"
+
+msgid "Export container"
+msgstr "导出容器"
+
+msgid "Export"
+msgstr "导出"
+
+msgid "Exporting…"
+msgstr "导出中…"
+
+msgid "Duplicate container"
+msgstr "复制容器"
+
+msgid "Import container config"
+msgstr "导入容器配置"
+
+msgid "Configuration (JSON)"
+msgstr "配置（JSON）"
+
+msgid "Filesystem (tar)"
+msgstr "文件系统（tar）"
+
+msgid "Choose what to export, then pick a location on this computer."
+msgstr "选择导出内容，然后在本机选择保存位置。"
+
+msgid "A few KB: image, ports, volumes, environment, capabilities, command. Import it to recreate the container."
+msgstr "几 KB：镜像、端口、挂载、环境变量、能力与启动命令。导入后可重建容器。"
+
+msgid "docker export — the container filesystem without image metadata. Can be several GB."
+msgstr "docker export 导出的文件系统，不含镜像元数据，可能有数 GB。"
+
+msgid "The session closed; the config is unavailable"
+msgstr "会话已关闭，无法读取容器配置"
+
+msgid "Reading the container failed"
+msgstr "读取容器配置失败"
+
+msgid "Parsing the container failed"
+msgstr "解析容器配置失败"
+
+msgid "Writing the file failed"
+msgstr "写入配置文件失败"
+
+msgid "Config exported"
+msgstr "容器配置已导出"
+
+msgid "Container exported"
+msgstr "容器已导出"
+
+msgid "Reading the file failed"
+msgstr "读取配置文件失败"
+
+msgid "Not a valid container config"
+msgstr "不是有效的容器配置文件"
+
+msgid "This is not a Rudder container config"
+msgstr "这不是 Rudder 导出的容器配置"
+
+msgid "The config has no image"
+msgstr "配置里缺少镜像名"
+
+msgid "Exporting the container filesystem…"
+msgstr "正在导出容器文件系统…"
+
+msgid "Exporting the container failed"
+msgstr "导出容器失败"
+
+msgid "Export container config"
+msgstr "导出容器配置"
+
+msgid "Export container filesystem"
+msgstr "导出容器文件系统"
+
+msgid "Downloading failed"
+msgstr "下载失败"
+
+msgid "Invalid container id"
+msgstr "容器 ID 非法"
+
+msgid "Create from this config"
+msgstr "按此配置创建新容器"
+
+msgid "Add container"
+msgstr "添加容器"

@@ -250,6 +250,23 @@ pub fn run() -> Result<()> {
             }
         });
 
+        // 容器详情：独立窗口，概览 / 监控 / 设置；采样只在窗口可见时进行。
+        let detail_weak = window.as_weak();
+        let detail_runtime = ctx.runtime.clone();
+        let detail_handles = handles.clone();
+        window.on_docker_open_detail(move |id| {
+            if let Some(w) = detail_weak.upgrade() {
+                let key = w.get_docker_active_host().to_string();
+                super::docker::open_detail(
+                    &w,
+                    &detail_runtime,
+                    &detail_handles,
+                    &key,
+                    id.as_str(),
+                );
+            }
+        });
+
         let copy_id_weak = window.as_weak();
         window.on_docker_copy_id(move |id| {
             if let Some(w) = copy_id_weak.upgrade() {
@@ -313,6 +330,208 @@ pub fn run() -> Result<()> {
         window.on_docker_refresh_images(move || {
             if let Some(w) = refresh_images_weak.upgrade() {
                 super::docker::refresh_section_now(&w, "images");
+            }
+        });
+
+        // --- 创建容器向导 -----------------------------------------------
+        let container_open_weak = window.as_weak();
+        window.on_docker_open_container_dialog(move || {
+            if let Some(w) = container_open_weak.upgrade() {
+                super::docker::open_container_dialog(&w);
+            }
+        });
+
+        let container_field_weak = window.as_weak();
+        window.on_docker_container_set_field(move |field, value| {
+            if let Some(w) = container_field_weak.upgrade() {
+                super::docker::container_set_field(&w, field.as_str(), value.as_str());
+            }
+        });
+
+        let container_flag_weak = window.as_weak();
+        window.on_docker_container_set_flag(move |field, value| {
+            if let Some(w) = container_flag_weak.upgrade() {
+                super::docker::container_set_flag(&w, field.as_str(), value);
+            }
+        });
+
+        let container_add_weak = window.as_weak();
+        window.on_docker_container_list_add(move |list| {
+            if let Some(w) = container_add_weak.upgrade() {
+                super::docker::container_list_add(&w, list.as_str());
+            }
+        });
+
+        let container_remove_weak = window.as_weak();
+        window.on_docker_container_list_remove(move |list, index| {
+            if let Some(w) = container_remove_weak.upgrade() {
+                super::docker::container_list_remove(&w, list.as_str(), index);
+            }
+        });
+
+        let container_edit_weak = window.as_weak();
+        window.on_docker_container_cell_edit(move |list, index, field, value| {
+            if let Some(w) = container_edit_weak.upgrade() {
+                super::docker::container_cell_edit(
+                    &w,
+                    list.as_str(),
+                    index,
+                    field.as_str(),
+                    value.as_str(),
+                );
+            }
+        });
+
+        let container_toggle_weak = window.as_weak();
+        window.on_docker_container_toggle_item(move |kind, name, on| {
+            if let Some(w) = container_toggle_weak.upgrade() {
+                super::docker::container_toggle_item(&w, kind.as_str(), name.as_str(), on);
+            }
+        });
+
+        let container_submit_weak = window.as_weak();
+        let container_submit_runtime = ctx.runtime.clone();
+        let container_submit_handles = handles.clone();
+        window.on_docker_container_submit(move || {
+            if let Some(w) = container_submit_weak.upgrade() {
+                let key = w.get_docker_active_host().to_string();
+                super::docker::create_container(
+                    &w,
+                    &container_submit_runtime,
+                    &container_submit_handles,
+                    &key,
+                );
+            }
+        });
+
+        let container_dismiss_weak = window.as_weak();
+        window.on_docker_container_dismiss(move || {
+            if let Some(w) = container_dismiss_weak.upgrade() {
+                super::docker::dismiss_container_dialog(&w);
+            }
+        });
+
+        // --- 克隆 / 导出 / 导入容器 -------------------------------------
+        let clone_weak = window.as_weak();
+        let clone_runtime = ctx.runtime.clone();
+        let clone_handles = handles.clone();
+        window.on_docker_clone_container(move |id| {
+            if let Some(w) = clone_weak.upgrade() {
+                let key = w.get_docker_active_host().to_string();
+                super::docker::clone_container(
+                    &w,
+                    &clone_runtime,
+                    &clone_handles,
+                    &key,
+                    id.as_str(),
+                );
+            }
+        });
+
+        let import_cfg_weak = window.as_weak();
+        window.on_docker_import_container_config(move || {
+            let Some(w) = import_cfg_weak.upgrade() else {
+                return;
+            };
+            let Some(path) = rfd::FileDialog::new()
+                .set_title(crate::i18n::t("导入容器配置", "Import container config"))
+                .add_filter("JSON", &["json"])
+                .pick_file()
+            else {
+                return;
+            };
+            super::docker::import_container_config(&w, &path.to_string_lossy());
+        });
+
+        // 导出弹窗要记住「导出哪个容器」：打开时记下，确认时取出（避免闭包间传值）。
+        let export_target: std::rc::Rc<std::cell::RefCell<Option<(String, String)>>> =
+            std::rc::Rc::new(std::cell::RefCell::new(None));
+        let export_open_weak = window.as_weak();
+        let export_target_set = export_target.clone();
+        window.on_docker_open_container_export(move |id| {
+            if let Some(w) = export_open_weak.upgrade() {
+                let key = w.get_docker_active_host().to_string();
+                let name = super::docker::container_name(&key, id.as_str()).unwrap_or_default();
+                w.set_docker_container_export_name(name.into());
+                w.set_docker_container_export_kind("config".into());
+                w.set_docker_container_export_open(true);
+                *export_target_set.borrow_mut() = Some((key, id.to_string()));
+            }
+        });
+
+        let export_kind_weak = window.as_weak();
+        window.on_docker_container_export_kind_changed(move |kind| {
+            if let Some(w) = export_kind_weak.upgrade() {
+                w.set_docker_container_export_kind(kind);
+            }
+        });
+
+        let export_dismiss_weak = window.as_weak();
+        let export_target_clear = export_target.clone();
+        window.on_docker_container_export_dismiss(move || {
+            export_target_clear.borrow_mut().take();
+            if let Some(w) = export_dismiss_weak.upgrade() {
+                w.set_docker_container_export_open(false);
+            }
+        });
+
+        let export_confirm_weak = window.as_weak();
+        let export_target_take = export_target.clone();
+        let export_runtime = ctx.runtime.clone();
+        let export_handles = handles.clone();
+        let export_sftp = sftp_handles.clone();
+        window.on_docker_container_export_confirm(move || {
+            let Some(w) = export_confirm_weak.upgrade() else {
+                return;
+            };
+            let Some((key, id)) = export_target_take.borrow_mut().take() else {
+                return;
+            };
+            let kind = w.get_docker_container_export_kind().to_string();
+            let name = w.get_docker_container_export_name().to_string();
+            w.set_docker_container_export_open(false);
+            // rfd 是同步阻塞调用：与镜像导出同一套做法，放在 UI 线程里选路径。
+            let (title, suggested, filter) = if kind == "fs" {
+                (
+                    crate::i18n::t("导出容器文件系统", "Export container filesystem"),
+                    format!("{name}.tar"),
+                    "tar",
+                )
+            } else {
+                (
+                    crate::i18n::t("导出容器配置", "Export container config"),
+                    format!("{name}.json"),
+                    "json",
+                )
+            };
+            let Some(path) = rfd::FileDialog::new()
+                .set_title(title)
+                .set_file_name(suggested)
+                .add_filter(filter, &[filter])
+                .save_file()
+            else {
+                return;
+            };
+            let path = path.to_string_lossy().to_string();
+            if kind == "fs" {
+                super::docker::export_container_fs(
+                    &w,
+                    &export_runtime,
+                    &export_handles,
+                    &export_sftp,
+                    &key,
+                    &id,
+                    &path,
+                );
+            } else {
+                super::docker::export_container_config(
+                    &w,
+                    &export_runtime,
+                    &export_handles,
+                    &key,
+                    &id,
+                    &path,
+                );
             }
         });
 
