@@ -1323,5 +1323,260 @@
             "idempotentHint": false,
             "openWorldHint": true
         }
+    },
+    {
+        "name": "docker_inspect_container",
+        "description": "Full configuration and state of one container (docker inspect): image, command, ports, networks, mounts, env, resources and capabilities.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "host": {
+                    "type": "string",
+                    "description": "user@host of a live SSH tab; use this or tab_id."
+                },
+                "tab_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Live SSH tab id; alternative to host."
+                },
+                "container_id": {
+                    "type": "string",
+                    "minLength": 1
+                }
+            },
+            "required": [
+                "container_id"
+            ],
+            "additionalProperties": false
+        },
+        "annotations": {
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true
+        }
+    },
+    {
+        "name": "docker_container_stats",
+        "description": "One-shot resource snapshot (docker stats --no-stream): CPU%, memory usage/limit and cumulative network RX/TX. Omit container_id to sample every running container.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "host": {
+                    "type": "string",
+                    "description": "user@host of a live SSH tab; use this or tab_id."
+                },
+                "tab_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Live SSH tab id; alternative to host."
+                },
+                "container_id": {
+                    "type": "string",
+                    "description": "Omit to sample all running containers."
+                }
+            },
+            "required": [],
+            "additionalProperties": false
+        },
+        "annotations": {
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true
+        }
+    },
+    {
+        "name": "docker_create_container",
+        "description": "Create a container without starting it (docker create). The spec mirrors the desktop wizard; every value is validated against a whitelist before the command runs.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "host": {
+                    "type": "string",
+                    "description": "user@host of a live SSH tab; use this or tab_id."
+                },
+                "tab_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Live SSH tab id; alternative to host."
+                },
+                "image": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "name": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "start": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Start it right after creation."
+                },
+                "restart_unless_stopped": {
+                    "type": "boolean",
+                    "default": false
+                },
+                "cpu_shares": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 1024,
+                    "default": 0,
+                    "description": "0 = unlimited."
+                },
+                "memory": {
+                    "type": "string",
+                    "description": "e.g. 256m, 1g. Omit for no limit."
+                },
+                "ports": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "host": {
+                                "type": "string",
+                                "description": "Host port; empty = random."
+                            },
+                            "container": {
+                                "type": "string"
+                            },
+                            "protocol": {
+                                "type": "string",
+                                "enum": [
+                                    "tcp",
+                                    "udp"
+                                ],
+                                "default": "tcp"
+                            }
+                        },
+                        "required": [
+                            "container"
+                        ],
+                        "additionalProperties": false
+                    }
+                },
+                "network_mode": {
+                    "type": "string",
+                    "enum": [
+                        "custom",
+                        "host",
+                        "none"
+                    ],
+                    "default": "custom"
+                },
+                "networks": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "description": "Only used when network_mode is custom."
+                },
+                "ipv4": {
+                    "type": "string",
+                    "description": "Static IP; only valid with exactly one custom network."
+                },
+                "volumes": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "source": {
+                                "type": "string",
+                                "description": "Absolute host path or volume name."
+                            },
+                            "target": {
+                                "type": "string"
+                            },
+                            "read_only": {
+                                "type": "boolean",
+                                "default": false
+                            }
+                        },
+                        "required": [
+                            "source",
+                            "target"
+                        ],
+                        "additionalProperties": false
+                    }
+                },
+                "env": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    },
+                    "description": "KEY to VALUE map."
+                },
+                "privileged": {
+                    "type": "boolean",
+                    "default": false
+                },
+                "cap_add": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "cap_drop": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "entrypoint": {
+                    "type": "string"
+                },
+                "command": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "description": "Overrides CMD."
+                }
+            },
+            "required": [
+                "image",
+                "name"
+            ],
+            "additionalProperties": false
+        },
+        "annotations": {
+            "readOnlyHint": false,
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": true
+        }
+    },
+    {
+        "name": "docker_export_container_config",
+        "description": "Export a container's configuration as a rudder.container/v1 document — the same JSON the desktop app imports.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "host": {
+                    "type": "string",
+                    "description": "user@host of a live SSH tab; use this or tab_id."
+                },
+                "tab_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Live SSH tab id; alternative to host."
+                },
+                "container_id": {
+                    "type": "string",
+                    "minLength": 1
+                }
+            },
+            "required": [
+                "container_id"
+            ],
+            "additionalProperties": false
+        },
+        "annotations": {
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true
+        }
     }
 ]

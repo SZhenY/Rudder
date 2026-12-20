@@ -30,8 +30,13 @@ component DockerNavRow inherits Rectangle {
     }
 
     HorizontalLayout {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
         padding-left: Theme.sp-10;
         spacing: 9px * Theme.ui-scale;
+        cross-axis-alignment: center;
         IconText {
             text: root.icon;
             color: root.active ? Theme.accent : Theme.text-secondary;

@@ -23,6 +23,26 @@ use crate::docker::{
 mod registry;
 #[path = "images.rs"]
 mod images;
+#[path = "containers.rs"]
+mod containers;
+#[path = "detail.rs"]
+mod detail;
+#[path = "container_ops.rs"]
+mod container_ops;
+/// 容器的克隆 / 导出 / 导入。
+pub(crate) use container_ops::{
+    clone as clone_container, container_name, export_config as export_container_config,
+    export_filesystem as export_container_fs, import_config as import_container_config,
+};
+/// 容器详情窗（概览 / 监控 / 设置）与关窗时的停采样。
+pub(crate) use detail::{open as open_detail, stop_sampling};
+/// 创建容器向导（草稿 + docker create）。
+pub(crate) use containers::{
+    cell_edit as container_cell_edit, dismiss as dismiss_container_dialog,
+    list_add as container_list_add, list_remove as container_list_remove, open as open_container_dialog,
+    set_field as container_set_field, set_flag as container_set_flag, submit as create_container,
+    toggle_item as container_toggle_item,
+};
 /// 本地镜像页的写操作（拉取 / 导入 / 导出 / 删除 / 清理）。
 pub(crate) use images::{
     confirm_prune, confirm_remove, dismiss_confirm, dismiss_import_dialog, dismiss_prune,
@@ -41,6 +61,8 @@ use crate::ui::{
 const PS_TIMEOUT: Duration = Duration::from_secs(10);
 const PS_MAX_OUTPUT: usize = 512 * 1024;
 const FRESH_FOR: Duration = Duration::from_secs(10);
+/// 资源指标的刷新间隔：`docker stats` 每条要 1–2s，比列表本身慢，单独节流。
+const STATS_FRESH_FOR: Duration = Duration::from_secs(8);
 const BACKOFF: Duration = Duration::from_secs(30);
 
 thread_local! {
@@ -162,6 +184,12 @@ struct HostRuntime {
     /// 网络名 → 关联容器名（含已停止）。
     network_members: Option<HashMap<String, Vec<String>>>,
     network_members_epoch: u64,
+
+    // ---- 容器资源指标（`docker stats --no-stream`，只给列表第二行用）----
+    /// 短容器 ID → CPU / 内存 / 网络快照。
+    stats: HashMap<String, parse::ContainerStats>,
+    stats_last_ok: Option<Instant>,
+    stats_busy: bool,
 }
 
 struct DockerHub {
@@ -2967,6 +2995,9 @@ fn new_host_runtime(tab_id: &str) -> HostRuntime {
         image_usage_epoch: 0,
         network_members: None,
         network_members_epoch: 0,
+        stats: HashMap::new(),
+        stats_last_ok: None,
+        stats_busy: false,
     }
 }
 
@@ -3384,6 +3415,80 @@ fn debug_failure(what: &str, res: &ExecResult) {
     }
     let head: String = stderr.chars().take(400).collect();
     tracing::debug!(target: "rudder::docker", "{what} failed: {head}");
+}
+
+/// 容器资源指标：只在「容器」页可见时刷新（调用方按 `hub.section` 分发）。
+///
+/// `docker stats --no-stream` 对每个容器都要取一次 cgroup，容器多时 1–2s；
+/// 我们的 exec 队列是串行的，所以这里单独 8s 节流：随 10s 拍刷新一次，
+/// 手动点刷新时也不会连发。
+fn refresh_stats(
+    window: &AppWindow,
+    runtime: &Arc<Runtime>,
+    handles: &Rc<RefCell<HashMap<String, SessionHandle>>>,
+    hub: &mut DockerHub,
+    key: &str,
+    force: bool,
+) {
+    let request = {
+        let Some(rt) = hub.hosts.get_mut(key) else { return };
+        if rt.stats_busy {
+            return;
+        }
+        if !force && rt.stats_last_ok.is_some_and(|t| t.elapsed() < STATS_FRESH_FOR) {
+            return;
+        }
+        // 没有运行中的容器就没有可统计的对象：清空缓存，省一条命令。
+        if !rt
+            .containers
+            .iter()
+            .any(|c| c.state == ContainerState::Running)
+        {
+            rt.stats.clear();
+            rt.stats_last_ok = Some(Instant::now());
+            return;
+        }
+        let elev = elevation_for(rt, window.get_docker_use_sudo(), false);
+        let password = password_for(rt, &elev);
+        let Some(cmd) = command::container_stats(None, &elev) else {
+            return;
+        };
+        match exec_on(handles, &rt.tab_id, cmd, password, PS_TIMEOUT, PS_MAX_OUTPUT) {
+            Some(rx) => {
+                rt.stats_busy = true;
+                Some(rx)
+            }
+            None => None,
+        }
+    };
+    let Some(rx) = request else { return };
+    let weak = window.as_weak();
+    let key_owned = key.to_string();
+    runtime.spawn(async move {
+        let result = rx.await;
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(window) = weak.upgrade() else { return };
+            HUB.with(|hub| {
+                let mut hub = hub.borrow_mut();
+                let Some(rt) = hub.hosts.get_mut(&key_owned) else {
+                    return;
+                };
+                rt.stats_busy = false;
+                if let Ok(res) = result
+                    && !res.timed_out
+                    && res.error.is_none()
+                    && res.exit_code.unwrap_or(1) == 0
+                {
+                    rt.stats = parse::parse_stats(&res.stdout);
+                    rt.stats_last_ok = Some(Instant::now());
+                }
+                // 只重建容器模型：指标只影响列表第二行。
+                if hub.active.as_deref() == Some(key_owned.as_str()) {
+                    apply_active(&window, &mut hub);
+                }
+            });
+        });
+    });
 }
 
 fn refresh_images(
@@ -3856,6 +3961,7 @@ fn refresh_section_lists(
     force: bool,
 ) {
     match hub.section.as_str() {
+        "containers" => refresh_stats(window, runtime, handles, hub, key, force),
         "images" => refresh_images(window, runtime, handles, hub, key, force),
         "compose" => refresh_compose(window, runtime, handles, hub, key, force),
         "networks" => refresh_networks(window, runtime, handles, hub, key, force),
@@ -3875,6 +3981,11 @@ fn refresh_all_sections(
     refresh_images(window, runtime, handles, hub, key, force);
     refresh_compose(window, runtime, handles, hub, key, force);
     refresh_networks(window, runtime, handles, hub, key, force);
+    // 容器页可见时顺带刷资源指标：`refresh_all_sections` 挂在 10s 拍上，
+    // `refresh_stats` 自己还有 8s 节流，手动刷新不会连发。
+    if hub.section == "containers" {
+        refresh_stats(window, runtime, handles, hub, key, force);
+    }
 }
 
 fn apply_result(
@@ -4424,19 +4535,44 @@ fn apply_active(window: &AppWindow, hub: &mut DockerHub) {
                     || c.image.to_ascii_lowercase().contains(needle)
                     || c.ports.contains(needle)
             })
-            .map(|c| DockerContainer {
-                id: c.id.as_str().into(),
-                name: c.name.as_str().into(),
-                image: c.image.as_str().into(),
-                state: c.state.key().into(),
-                status: c.status.as_str().into(),
-                ports: c.ports.as_str().into(),
-                created: c.created.as_str().into(),
+            .map(|c| {
+                // 指标按短 ID 对齐；没采集到（已停止 / 还没刷新）就留空。
+                let stats = rt.stats.get(&parse::normalize_image_id(&c.id));
+                DockerContainer {
+                    id: c.id.as_str().into(),
+                    name: c.name.as_str().into(),
+                    image: c.image.as_str().into(),
+                    state: c.state.key().into(),
+                    status: c.status.as_str().into(),
+                    ports: c.ports.as_str().into(),
+                    port_label: first_port_label(&c.ports).into(),
+                    created: c.created.as_str().into(),
+                    project: c.compose_project.as_deref().unwrap_or("").into(),
+                    metrics_known: stats.is_some(),
+                    cpu: stats.map(|s| s.cpu.as_str()).unwrap_or("").into(),
+                    mem: stats.map(|s| s.mem.as_str()).unwrap_or("").into(),
+                    net_up: stats.map(|s| s.net_up.as_str()).unwrap_or("").into(),
+                    net_down: stats.map(|s| s.net_down.as_str()).unwrap_or("").into(),
+                }
             })
             .collect::<Vec<_>>(),
     );
     window.set_docker_containers(ModelRc::from(hub.containers_model.clone()));
     apply_section_lists(window, hub);
+}
+
+/// 列表行端口胶囊的文本：取第一条映射，去掉 `0.0.0.0:` / `:::` 前缀。
+///
+/// `docker ps` 给的是 `0.0.0.0:10001->9999/tcp, :::10001->9999/tcp`，直接塞进胶囊
+/// 又长又重复；这里只留 `10001 → 9999/tcp`。
+fn first_port_label(ports: &str) -> String {
+    let first = ports.split(',').next().unwrap_or("").trim();
+    let cleaned = first
+        .strip_prefix("0.0.0.0:")
+        .or_else(|| first.strip_prefix(":::"))
+        .or_else(|| first.strip_prefix("[::]:"))
+        .unwrap_or(first);
+    cleaned.replace("->", " → ")
 }
 
 /// Rust 侧 500ms 驱动：按当前选中 Docker 主机的 tab_id 刷新概览曲线。

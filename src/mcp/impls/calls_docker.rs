@@ -12,7 +12,7 @@ use super::text::truncate_chars;
 use super::types::{McpError, SharedState};
 use crate::config::SessionKind;
 use crate::docker::classify::classify as classify_docker;
-use crate::docker::{command, parse, DockerHostKey};
+use crate::docker::{command, parse, ContainerConfig, DockerHostKey};
 
 const READ_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -170,6 +170,148 @@ pub(super) async fn call(state: &SharedState, name: &str, args: &Value) -> Resul
                 "path": path,
                 "ok": true,
                 "output": truncate_chars(res.stdout.trim().to_string(), 2000).0,
+            }))
+        }
+        "docker_inspect_container" => {
+            let container = str_arg(args, "container_id")?;
+            let cmd = command::container_inspect(&container, &elev)
+                .map_err(|_| McpError::Invalid("invalid container_id".into()))?;
+            let res = exec(state, &tab_id, cmd, READ_TIMEOUT, 512 * 1024).await?;
+            let detail = parse::parse_container_detail(&res.stdout)
+                .ok_or_else(|| McpError::Invalid("cannot parse docker inspect output".into()))?;
+            Ok(json!({
+                "host": host,
+                "tab_id": tab_id,
+                "container": {
+                    "id": detail.id,
+                    "name": detail.name,
+                    "image": detail.image,
+                    "image_id": detail.image_id,
+                    "state": detail.state,
+                    "pid": detail.pid,
+                    "restart_count": detail.restart_count,
+                    "restart_policy": detail.restart_policy,
+                    "network_mode": detail.network_mode,
+                    "created": detail.created,
+                    "started_at": detail.started_at,
+                    "finished_at": detail.finished_at,
+                    "command": detail.command,
+                    "entrypoint": detail.entrypoint,
+                    "ports": detail.ports.iter().map(|p| json!({
+                        "host_ip": p.host_ip,
+                        "host_port": p.host_port,
+                        "container": p.container,
+                        "protocol": p.protocol,
+                    })).collect::<Vec<_>>(),
+                    "networks": detail.networks.iter().map(|n| json!({
+                        "name": n.name,
+                        "ip": n.ip,
+                    })).collect::<Vec<_>>(),
+                    "mounts": detail.mounts.iter().map(|m| json!({
+                        "source": m.source,
+                        "target": m.target,
+                        "read_only": m.read_only,
+                    })).collect::<Vec<_>>(),
+                    "env": detail.env,
+                    "cpu_shares": detail.cpu_shares,
+                    "memory": detail.memory,
+                    "privileged": detail.privileged,
+                    "cap_add": detail.cap_add,
+                    "cap_drop": detail.cap_drop,
+                },
+            }))
+        }
+        "docker_container_stats" => {
+            // 不给 id 就统计全部运行中容器；给了就只统计这一个。
+            let ids = opt_str_arg(args, "container_id").map(|id| vec![id]);
+            let cmd = command::container_stats(ids.as_deref(), &elev)
+                .ok_or_else(|| McpError::Invalid("invalid container_id".into()))?;
+            let res = exec(state, &tab_id, cmd, READ_TIMEOUT, 512 * 1024).await?;
+            // 每行本身就是 docker 给的 JSON（含格式化后的 CPU% / MemUsage / NetIO），直接透传。
+            let rows: Vec<Value> = res
+                .stdout
+                .lines()
+                .filter(|line| !line.trim().is_empty())
+                .filter_map(|line| serde_json::from_str::<Value>(line.trim()).ok())
+                .collect();
+            Ok(json!({
+                "host": host,
+                "tab_id": tab_id,
+                "count": rows.len(),
+                "stats": rows,
+            }))
+        }
+        "docker_create_container" => {
+            let spec = command::ContainerSpec {
+                image: str_arg(args, "image")?,
+                name: str_arg(args, "name")?,
+                restart_unless_stopped: bool_arg(args, "restart_unless_stopped", false),
+                cpu_shares: int_arg(args, "cpu_shares", 0, 0, 1024) as u32,
+                memory: opt_str_arg(args, "memory").unwrap_or_default(),
+                ports: ports_arg(args)?,
+                network_mode: opt_str_arg(args, "network_mode")
+                    .unwrap_or_else(|| "custom".to_string()),
+                networks: str_list(args, "networks"),
+                ipv4: opt_str_arg(args, "ipv4").unwrap_or_default(),
+                volumes: volumes_arg(args)?,
+                env: env_arg(args),
+                privileged: bool_arg(args, "privileged", false),
+                cap_add: str_list(args, "cap_add"),
+                cap_drop: str_list(args, "cap_drop"),
+                entrypoint: opt_str_arg(args, "entrypoint").unwrap_or_default(),
+                command: str_list(args, "command"),
+            };
+            let cmd = command::container_create(&spec, &elev).map_err(|_| {
+                McpError::Invalid(
+                    "invalid container spec (name / ports / memory / volumes / env / capabilities)"
+                        .into(),
+                )
+            })?;
+            let res = exec(state, &tab_id, cmd, Duration::from_secs(120), 64 * 1024).await?;
+            let container_id = res.stdout.trim().to_string();
+            if container_id.is_empty() {
+                return Err(McpError::TransferFailed(
+                    "docker create returned no container id".into(),
+                ));
+            }
+            let start = bool_arg(args, "start", false);
+            if start {
+                let cmd = command::start(&container_id, &elev)
+                    .map_err(|_| McpError::Invalid("invalid container_id".into()))?;
+                let res = exec(state, &tab_id, cmd, Duration::from_secs(60), 64 * 1024).await?;
+                if res.timed_out || res.error.is_some() || res.exit_code.unwrap_or(1) != 0 {
+                    return Err(McpError::TransferFailed(format!(
+                        "created {} but starting it failed: {}",
+                        container_id,
+                        if res.stderr.trim().is_empty() {
+                            format!("exit code {:?}", res.exit_code)
+                        } else {
+                            truncate_chars(res.stderr.trim().to_string(), 400).0
+                        }
+                    )));
+                }
+            }
+            Ok(json!({
+                "host": host,
+                "tab_id": tab_id,
+                "container_id": container_id,
+                "started": start,
+                "ok": true,
+            }))
+        }
+        "docker_export_container_config" => {
+            let container = str_arg(args, "container_id")?;
+            let cmd = command::container_inspect(&container, &elev)
+                .map_err(|_| McpError::Invalid("invalid container_id".into()))?;
+            let res = exec(state, &tab_id, cmd, READ_TIMEOUT, 512 * 1024).await?;
+            let detail = parse::parse_container_detail(&res.stdout)
+                .ok_or_else(|| McpError::Invalid("cannot parse docker inspect output".into()))?;
+            let config = ContainerConfig::from_detail(&detail, &host);
+            Ok(json!({
+                "host": host,
+                "tab_id": tab_id,
+                // 与桌面端导出的文件内容一致，可直接落盘成 .json 再导入。
+                "config": config,
             }))
         }
         _ => {
@@ -347,4 +489,89 @@ async fn exec(
         });
     }
     Ok(res)
+}
+
+/// `["a","b"]` → `Vec<String>`；缺省或类型不对时为空。
+fn str_list(args: &Value, key: &str) -> Vec<String> {
+    args.get(key)
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// `[{container,host,protocol}]` → `PortMap`；`container` 必填。
+fn ports_arg(args: &Value) -> Result<Vec<command::PortMap>, McpError> {
+    let Some(items) = args.get("ports").and_then(Value::as_array) else {
+        return Ok(Vec::new());
+    };
+    let mut ports = Vec::with_capacity(items.len());
+    for item in items {
+        let container = item
+            .get("container")
+            .and_then(Value::as_str)
+            .ok_or_else(|| McpError::Invalid("ports[].container is required".into()))?;
+        ports.push(command::PortMap {
+            host: item
+                .get("host")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            container: container.to_string(),
+            proto: item
+                .get("protocol")
+                .and_then(Value::as_str)
+                .unwrap_or("tcp")
+                .to_string(),
+        });
+    }
+    Ok(ports)
+}
+
+/// `[{source,target,read_only}]` → `VolumeMap`；`target` 必填。
+fn volumes_arg(args: &Value) -> Result<Vec<command::VolumeMap>, McpError> {
+    let Some(items) = args.get("volumes").and_then(Value::as_array) else {
+        return Ok(Vec::new());
+    };
+    let mut volumes = Vec::with_capacity(items.len());
+    for item in items {
+        let target = item
+            .get("target")
+            .and_then(Value::as_str)
+            .ok_or_else(|| McpError::Invalid("volumes[].target is required".into()))?;
+        volumes.push(command::VolumeMap {
+            source: item
+                .get("source")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            target: target.to_string(),
+            read_only: item
+                .get("read_only")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        });
+    }
+    Ok(volumes)
+}
+
+/// `{"TZ":"Asia/Shanghai"}` → `[(K, V)]`，保持插入顺序。
+fn env_arg(args: &Value) -> Vec<(String, String)> {
+    args.get("env")
+        .and_then(Value::as_object)
+        .map(|map| {
+            map.iter()
+                .map(|(key, value)| {
+                    (
+                        key.clone(),
+                        value.as_str().unwrap_or_default().to_string(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }

@@ -21,9 +21,9 @@ export component ActionIcon inherits Rectangle {
     in property <length> glyph-size: Theme.fs-sm;
     callback clicked();
 
-    width: 24px * Theme.ui-zoom;
-    height: 24px * Theme.ui-zoom;
-    border-radius: Theme.radius-sm;
+    width: 28px * Theme.ui-zoom;
+    height: 28px * Theme.ui-zoom;
+    border-radius: Theme.radius-md;
     background: hit.has-hover && root.enabled ? Theme.state-hover : transparent;
     opacity: root.enabled ? 1 : 0.35;
     hit := TouchArea {
@@ -43,7 +43,7 @@ export component ActionIcon inherits Rectangle {
     }
     IconText {
         text: root.glyph;
-        color: root.danger ? Theme.danger : Theme.text-secondary;
+        color: root.danger ? Theme.danger : (hit.has-hover && root.enabled ? Theme.text-primary : Theme.text-secondary);
         font-size: root.glyph-size;
         centered: true;
     }

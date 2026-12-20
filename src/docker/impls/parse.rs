@@ -119,6 +119,454 @@ pub(crate) fn parse_images(stdout: &str) -> Parsed<DockerImageInfo> {
     Parsed { rows, bad_lines }
 }
 
+/// `docker stats --no-stream --format '{{json .}}'` 的一行。
+#[derive(Deserialize)]
+struct StatsRow {
+    #[serde(rename = "ID", default)]
+    id: String,
+    #[serde(rename = "CPUPerc", default)]
+    cpu: String,
+    #[serde(rename = "MemUsage", default)]
+    mem: String,
+    /// `rx / tx`，例如 `1.2kB / 3.4kB`。
+    #[serde(rename = "NetIO", default)]
+    net: String,
+}
+
+/// 一个容器的资源快照（列表页第二行、详情监控用）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ContainerStats {
+    /// `3.10%`
+    pub(crate) cpu: String,
+    /// `186.66MB`（已去掉 ` / 上限`）
+    pub(crate) mem: String,
+    pub(crate) net_down: String,
+    pub(crate) net_up: String,
+}
+
+/// 解析 `docker stats` 输出：短 ID → 资源快照。
+pub(crate) fn parse_stats(stdout: &str) -> HashMap<String, ContainerStats> {
+    let mut map = HashMap::new();
+    for line in stdout.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(row) = serde_json::from_str::<StatsRow>(line) else {
+            continue;
+        };
+        let key = normalize_image_id(&row.id);
+        if key.is_empty() {
+            continue;
+        }
+        let (down, up) = row
+            .net
+            .split_once('/')
+            .map(|(rx, tx)| (rx.trim().to_string(), tx.trim().to_string()))
+            .unwrap_or_else(|| (row.net.trim().to_string(), String::new()));
+        map.insert(
+            key,
+            ContainerStats {
+                cpu: row.cpu.trim().to_string(),
+                mem: row
+                    .mem
+                    .split('/')
+                    .next()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string(),
+                net_down: down,
+                net_up: up,
+            },
+        );
+    }
+    map
+}
+
+// ---------------------------------------------------------------------------
+// 容器详情（`docker inspect`）与资源采样
+// ---------------------------------------------------------------------------
+
+/// 一条端口绑定。`host_port` 为空表示只 expose、未发布。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PortBinding {
+    pub(crate) host_ip: String,
+    pub(crate) host_port: String,
+    /// 容器侧端口（字符串，保留原始写法）。
+    pub(crate) container: String,
+    pub(crate) protocol: String,
+}
+
+impl PortBinding {
+    /// `0.0.0.0:10001 → 9999/tcp`；`0.0.0.0` / `::` 视为「所有地址」不显示。
+    pub(crate) fn display(&self) -> String {
+        if self.host_port.is_empty() {
+            return format!("{}/{}", self.container, self.protocol);
+        }
+        if self.host_ip.is_empty() || self.host_ip == "0.0.0.0" || self.host_ip == "::" {
+            format!("{} → {}/{}", self.host_port, self.container, self.protocol)
+        } else {
+            format!(
+                "{}:{} → {}/{}",
+                self.host_ip, self.host_port, self.container, self.protocol
+            )
+        }
+    }
+}
+
+/// 一条挂载。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct MountInfo {
+    /// `bind` / `volume` / `tmpfs`。
+    pub(crate) kind: String,
+    /// 卷名，`kind == volume` 时有效。
+    pub(crate) name: String,
+    /// bind 的宿主路径，或 volume 在宿主上的实际目录。
+    pub(crate) source: String,
+    pub(crate) target: String,
+    pub(crate) read_only: bool,
+}
+
+impl MountInfo {
+    pub(crate) fn display(&self) -> String {
+        format!(
+            "{} → {}（{}）",
+            self.source,
+            self.target,
+            if self.read_only { "ro" } else { "rw" }
+        )
+    }
+}
+
+/// 一个接入的网络。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct NetworkInfo {
+    pub(crate) name: String,
+    pub(crate) ip: String,
+}
+
+impl NetworkInfo {
+    pub(crate) fn display(&self) -> String {
+        if self.ip.is_empty() {
+            self.name.clone()
+        } else {
+            format!("{} · {}", self.name, self.ip)
+        }
+    }
+}
+
+/// `docker inspect` 解析出的容器全貌：详情窗的概览 / 设置两页都由它派生。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct ContainerDetail {
+    /// 短 ID（12 位）。
+    pub(crate) id: String,
+    pub(crate) name: String,
+    /// `Config.Image`，即用户写的 `repo:tag`。
+    pub(crate) image: String,
+    /// `Image`，短 ID。
+    pub(crate) image_id: String,
+    /// running / exited / paused / created / restarting / dead。
+    pub(crate) state: String,
+    pub(crate) started_at: String,
+    pub(crate) finished_at: String,
+    pub(crate) created: String,
+    pub(crate) pid: i64,
+    pub(crate) restart_count: u64,
+    pub(crate) restart_policy: String,
+    pub(crate) network_mode: String,
+    /// `Path` + `Args`，一行。
+    pub(crate) command: String,
+    pub(crate) entrypoint: String,
+    /// `Config.Cmd` 原始数组；空表示用镜像默认。导出配置写它，不用拼接串反推。
+    pub(crate) cmd: Vec<String>,
+    pub(crate) ports: Vec<PortBinding>,
+    pub(crate) networks: Vec<NetworkInfo>,
+    pub(crate) mounts: Vec<MountInfo>,
+    pub(crate) env: Vec<String>,
+    pub(crate) cpu_shares: u64,
+    pub(crate) memory: u64,
+    pub(crate) privileged: bool,
+    pub(crate) cap_add: Vec<String>,
+    pub(crate) cap_drop: Vec<String>,
+}
+
+/// 逐层取字符串；缺失或非字符串时返回空串。
+fn pick_str(value: &serde_json::Value, path: &[&str]) -> String {
+    let mut cursor = value;
+    for key in path {
+        cursor = match cursor.get(key) {
+            Some(next) => next,
+            None => return String::new(),
+        };
+    }
+    match cursor {
+        serde_json::Value::String(text) => text.clone(),
+        serde_json::Value::Number(number) => number.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// 逐层取整数；缺失时返回 0。
+fn pick_u64(value: &serde_json::Value, path: &[&str]) -> u64 {
+    let mut cursor = value;
+    for key in path {
+        cursor = match cursor.get(key) {
+            Some(next) => next,
+            None => return 0,
+        };
+    }
+    cursor.as_u64().unwrap_or(0)
+}
+
+/// 取字符串数组（Env / CapAdd / Args）。
+fn pick_list(value: &serde_json::Value, path: &[&str]) -> Vec<String> {
+    let mut cursor = value;
+    for key in path {
+        cursor = match cursor.get(key) {
+            Some(next) => next,
+            None => return Vec::new(),
+        };
+    }
+    cursor
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// `2026-12-08T09:30:00.123456789Z` → `2026-12-08 09:30:00`；未设置的时间显示 `—`。
+fn short_time(raw: &str) -> String {
+    let raw = raw.trim();
+    if raw.is_empty() || raw.starts_with("0001-01-01") {
+        return "—".to_string();
+    }
+    // 只取到秒，保留原始时区（docker 一律给 UTC 的 Z）。
+    let head: String = raw.chars().take(19).collect();
+    head.replace('T', " ")
+}
+
+/// 解析 `docker inspect --type container` 的 JSON 数组（取第一个元素）。
+pub(crate) fn parse_container_detail(stdout: &str) -> Option<ContainerDetail> {
+    let root: serde_json::Value = serde_json::from_str(stdout.trim()).ok()?;
+    let item = root.as_array()?.first()?;
+
+    let name = pick_str(item, &["Name"]).trim_start_matches('/').to_string();
+    let command = {
+        let path = pick_str(item, &["Path"]);
+        let args = pick_list(item, &["Args"]);
+        if path.is_empty() {
+            pick_list(item, &["Config", "Cmd"]).join(" ")
+        } else if args.is_empty() {
+            path
+        } else {
+            format!("{path} {}", args.join(" "))
+        }
+    };
+
+    // 端口：key 是 `容器端口/协议`，值是宿主绑定（可能为 null = 仅 expose）。
+    let mut ports: Vec<PortBinding> = Vec::new();
+    if let Some(map) = item
+        .get("NetworkSettings")
+        .and_then(|v| v.get("Ports"))
+        .and_then(|v| v.as_object())
+    {
+        for (key, bindings) in map {
+            let (container, protocol) = key.split_once('/').unwrap_or((key.as_str(), "tcp"));
+            let list = bindings.as_array().cloned().unwrap_or_default();
+            if list.is_empty() {
+                ports.push(PortBinding {
+                    container: container.to_string(),
+                    protocol: protocol.to_string(),
+                    ..Default::default()
+                });
+                continue;
+            }
+            for binding in list {
+                ports.push(PortBinding {
+                    host_ip: pick_str(&binding, &["HostIp"]),
+                    host_port: pick_str(&binding, &["HostPort"]),
+                    container: container.to_string(),
+                    protocol: protocol.to_string(),
+                });
+            }
+        }
+    }
+    // docker 对同一条映射会给 IPv4（0.0.0.0）与 IPv6（::）各一条，展示与导出都只该
+    // 保留一条 —— 否则详情页会出现两条一模一样的「映射 1 / 映射 2」。
+    let mut unique: Vec<PortBinding> = Vec::with_capacity(ports.len());
+    for port in ports {
+        match unique.iter_mut().find(|existing| {
+            existing.container == port.container
+                && existing.protocol == port.protocol
+                && existing.host_port == port.host_port
+        }) {
+            Some(existing) => {
+                // 优先保留 0.0.0.0：它比 `::` 更能代表「所有地址」。
+                if existing.host_ip != "0.0.0.0" && port.host_ip == "0.0.0.0" {
+                    *existing = port;
+                }
+            }
+            None => unique.push(port),
+        }
+    }
+    let mut ports = unique;
+    // 按容器侧端口排序：同一镜像多次导出顺序稳定，diff 才有意义。
+    ports.sort_by(|a, b| {
+        a.container
+            .cmp(&b.container)
+            .then_with(|| a.protocol.cmp(&b.protocol))
+            .then_with(|| a.host_port.cmp(&b.host_port))
+    });
+
+    let mut networks: Vec<NetworkInfo> = Vec::new();
+    if let Some(map) = item
+        .get("NetworkSettings")
+        .and_then(|v| v.get("Networks"))
+        .and_then(|v| v.as_object())
+    {
+        for (name, net) in map {
+            networks.push(NetworkInfo {
+                name: name.clone(),
+                ip: pick_str(net, &["IPAddress"]),
+            });
+        }
+    }
+    networks.sort_by(|a, b| a.name.cmp(&b.name));
+
+    let mut mounts: Vec<MountInfo> = Vec::new();
+    if let Some(list) = item.get("Mounts").and_then(|v| v.as_array()) {
+        for mount in list {
+            mounts.push(MountInfo {
+                kind: pick_str(mount, &["Type"]),
+                name: pick_str(mount, &["Name"]),
+                source: pick_str(mount, &["Source"]),
+                target: pick_str(mount, &["Destination"]),
+                read_only: !mount.get("RW").and_then(|v| v.as_bool()).unwrap_or(true),
+            });
+        }
+    }
+
+    Some(ContainerDetail {
+        id: normalize_image_id(&pick_str(item, &["Id"])),
+        name,
+        image: pick_str(item, &["Config", "Image"]),
+        image_id: normalize_image_id(&pick_str(item, &["Image"])),
+        state: pick_str(item, &["State", "Status"]),
+        started_at: short_time(&pick_str(item, &["State", "StartedAt"])),
+        finished_at: short_time(&pick_str(item, &["State", "FinishedAt"])),
+        created: short_time(&pick_str(item, &["Created"])),
+        pid: item
+            .get("State")
+            .and_then(|v| v.get("Pid"))
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0),
+        restart_count: pick_u64(item, &["RestartCount"]),
+        restart_policy: {
+            let name = pick_str(item, &["HostConfig", "RestartPolicy", "Name"]);
+            if name.is_empty() {
+                "no".to_string()
+            } else {
+                name
+            }
+        },
+        network_mode: pick_str(item, &["HostConfig", "NetworkMode"]),
+        command,
+        entrypoint: pick_list(item, &["Config", "Entrypoint"]).join(" "),
+        cmd: pick_list(item, &["Config", "Cmd"]),
+        ports,
+        networks,
+        mounts,
+        env: pick_list(item, &["Config", "Env"]),
+        cpu_shares: pick_u64(item, &["HostConfig", "CpuShares"]),
+        memory: pick_u64(item, &["HostConfig", "Memory"]),
+        privileged: item
+            .get("HostConfig")
+            .and_then(|v| v.get("Privileged"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+        cap_add: pick_list(item, &["HostConfig", "CapAdd"]),
+        cap_drop: pick_list(item, &["HostConfig", "CapDrop"]),
+    })
+}
+
+/// 一次资源采样的数值形式（曲线用；列表页仍用格式化字符串）。
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct StatsSample {
+    /// 0–100。
+    pub(crate) cpu_pct: f32,
+    pub(crate) mem_used: f64,
+    pub(crate) mem_limit: f64,
+    /// `NetIO` 是**累计**收发字节，速率要调用方两次采样差分。
+    pub(crate) net_rx: f64,
+    pub(crate) net_tx: f64,
+}
+
+/// `186.66MB` / `1.944GiB` / `1.2kB` → 字节。docker 混用十进制与二进制单位。
+fn size_bytes(text: &str) -> f64 {
+    let text = text.trim();
+    let split = text
+        .find(|c: char| !c.is_ascii_digit() && c != '.')
+        .unwrap_or(text.len());
+    let (number, unit) = text.split_at(split);
+    let Ok(value) = number.parse::<f64>() else {
+        return 0.0;
+    };
+    let factor = match unit.trim() {
+        "B" | "" => 1.0,
+        "kB" | "KB" => 1e3,
+        "MB" => 1e6,
+        "GB" => 1e9,
+        "TB" => 1e12,
+        "KiB" => 1024.0,
+        "MiB" => 1024.0 * 1024.0,
+        "GiB" => 1024.0 * 1024.0 * 1024.0,
+        "TiB" => 1024.0 * 1024.0 * 1024.0 * 1024.0,
+        _ => 1.0,
+    };
+    value * factor
+}
+
+/// 解析 `docker stats --no-stream` 的数值字段（只取第一行有效数据）。
+pub(crate) fn parse_stats_sample(stdout: &str) -> Option<StatsSample> {
+    for line in stdout.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(row) = serde_json::from_str::<StatsRow>(line) else {
+            continue;
+        };
+        let cpu_pct = row
+            .cpu
+            .trim()
+            .trim_end_matches('%')
+            .parse::<f32>()
+            .unwrap_or(0.0);
+        let (mem_used, mem_limit) = row
+            .mem
+            .split_once('/')
+            .map(|(used, limit)| (size_bytes(used), size_bytes(limit)))
+            .unwrap_or((size_bytes(&row.mem), 0.0));
+        let (net_rx, net_tx) = row
+            .net
+            .split_once('/')
+            .map(|(rx, tx)| (size_bytes(rx), size_bytes(tx)))
+            .unwrap_or((size_bytes(&row.net), 0.0));
+        return Some(StatsSample {
+            cpu_pct,
+            mem_used,
+            mem_limit,
+            net_rx,
+            net_tx,
+        });
+    }
+    None
+}
+
 #[derive(Deserialize)]
 struct ComposeRow {
     #[serde(rename = "Name")]
@@ -609,6 +1057,148 @@ mod tests {
         );
         assert_eq!(mapped_ports("80/tcp"), "");
         assert_eq!(mapped_ports(""), "");
+    }
+
+    #[test]
+    fn parses_container_detail() {
+        let stdout = r#"[{
+            "Id": "sha256:9f2c1a3b4d5e6f708192a3b4c5d6e7f8",
+            "Name": "/gopeed",
+            "Created": "2026-12-01T02:03:04.567890123Z",
+            "Path": "/bin/sh",
+            "Args": ["-c", "/app/start"],
+            "Image": "sha256:aaaabbbbccccddddeeeeffff00001111",
+            "State": {
+                "Status": "running",
+                "Pid": 4242,
+                "StartedAt": "2026-12-08T09:30:00.123456789Z",
+                "FinishedAt": "0001-01-01T00:00:00Z"
+            },
+            "RestartCount": 3,
+            "Config": {
+                "Image": "liwei2633/gopeed:v2.0.0",
+                "Entrypoint": ["/entry.sh"],
+                "Env": ["TZ=Asia/Shanghai", "PUID=1000"]
+            },
+            "HostConfig": {
+                "NetworkMode": "bridge",
+                "RestartPolicy": {"Name": "unless-stopped"},
+                "CpuShares": 512,
+                "Memory": 536870912,
+                "Privileged": true,
+                "CapAdd": ["NET_ADMIN"],
+                "CapDrop": ["MKNOD"]
+            },
+            "NetworkSettings": {
+                "Ports": {
+                    "9999/tcp": [
+                        {"HostIp": "0.0.0.0", "HostPort": "10001"},
+                        {"HostIp": "::", "HostPort": "10001"}
+                    ],
+                    "8080/tcp": null
+                },
+                "Networks": {"bridge": {"IPAddress": "172.17.0.2"}}
+            },
+            "Mounts": [
+                {"Type": "bind", "Source": "/mnt/hub", "Destination": "/data", "RW": true},
+                {"Type": "volume", "Name": "appdata", "Source": "/var/lib/docker/volumes/appdata/_data", "Destination": "/var/lib", "RW": true},
+                {"Type": "bind", "Source": "/etc/localtime", "Destination": "/etc/localtime", "RW": false}
+            ]
+        }]"#;
+        let detail = parse_container_detail(stdout).expect("detail");
+        assert_eq!(detail.id, "9f2c1a3b4d5e");
+        assert_eq!(detail.name, "gopeed");
+        assert_eq!(detail.image, "liwei2633/gopeed:v2.0.0");
+        assert_eq!(detail.image_id, "aaaabbbbcccc");
+        assert_eq!(detail.state, "running");
+        assert_eq!(detail.started_at, "2026-12-08 09:30:00");
+        // 未设置的时间不能显示成 0001-01-01。
+        assert_eq!(detail.finished_at, "—");
+        assert_eq!(detail.created, "2026-12-01 02:03:04");
+        assert_eq!(detail.pid, 4242);
+        assert_eq!(detail.restart_count, 3);
+        assert_eq!(detail.restart_policy, "unless-stopped");
+        assert_eq!(detail.command, "/bin/sh -c /app/start");
+        assert_eq!(detail.entrypoint, "/entry.sh");
+        // 报文里没有 Config.Cmd 时为空数组（该镜像用 CMD 默认值）。
+        assert!(detail.cmd.is_empty());
+        // 已发布带宿主、未发布只写容器端口；`0.0.0.0` 前缀省略。
+        let ports: Vec<String> = detail.ports.iter().map(|p| p.display()).collect();
+        assert_eq!(ports, vec!["8080/tcp", "10001 → 9999/tcp"]);
+        // 结构化字段：导出配置要拿原始端口号，不能只靠展示串。
+        assert_eq!(detail.ports[1].host_port, "10001");
+        assert_eq!(detail.ports[1].container, "9999");
+        assert_eq!(detail.ports[1].protocol, "tcp");
+        assert!(detail.ports[0].host_port.is_empty());
+
+        let networks: Vec<String> = detail.networks.iter().map(|n| n.display()).collect();
+        assert_eq!(networks, vec!["bridge · 172.17.0.2"]);
+        assert_eq!(detail.networks[0].name, "bridge");
+
+        let mounts: Vec<String> = detail.mounts.iter().map(|m| m.display()).collect();
+        assert_eq!(
+            mounts,
+            vec![
+                "/mnt/hub → /data（rw）",
+                "/var/lib/docker/volumes/appdata/_data → /var/lib（rw）",
+                "/etc/localtime → /etc/localtime（ro）",
+            ]
+        );
+        assert_eq!(detail.mounts[0].kind, "bind");
+        // 卷挂载要能拿到卷名：导出配置时用它，而不是宿主路径。
+        assert_eq!(detail.mounts[1].kind, "volume");
+        assert_eq!(detail.mounts[1].name, "appdata");
+        assert!(detail.mounts[2].read_only);
+        assert!(!detail.mounts[0].read_only);
+        assert_eq!(detail.env.len(), 2);
+        assert_eq!(detail.cpu_shares, 512);
+        assert_eq!(detail.memory, 536870912);
+        assert!(detail.privileged);
+        assert_eq!(detail.cap_add, vec!["NET_ADMIN"]);
+        assert_eq!(detail.cap_drop, vec!["MKNOD"]);
+
+        assert!(parse_container_detail("").is_none());
+        assert!(parse_container_detail("[]").is_none());
+        assert!(parse_container_detail("not json").is_none());
+    }
+
+    #[test]
+    fn parses_stats_sample_numbers() {
+        // docker stats 混用十进制（kB/MB）与二进制（GiB）单位。
+        let stdout = concat!(
+            r#"{"ID":"9f2c","CPUPerc":"3.10%","MemUsage":"186.66MB / 1.944GiB","NetIO":"1.2kB / 3.4kB"}"#,
+            "\n",
+        );
+        let sample = parse_stats_sample(stdout).expect("sample");
+        assert!((sample.cpu_pct - 3.10).abs() < 0.01);
+        assert!((sample.mem_used - 186.66e6).abs() < 1.0);
+        assert!((sample.mem_limit - 1.944 * 1024.0 * 1024.0 * 1024.0).abs() < 1.0);
+        assert!((sample.net_rx - 1200.0).abs() < 0.1);
+        assert!((sample.net_tx - 3400.0).abs() < 0.1);
+        assert!(parse_stats_sample("").is_none());
+    }
+
+    #[test]
+    fn parses_stats_rows() {
+        let stdout = concat!(
+            r#"{"ID":"9f2c1a3b4d5e","CPUPerc":"3.10%","MemUsage":"186.66MB / 1.944GiB","NetIO":"1.2kB / 3.4kB"}"#,
+            "\n",
+            r#"{"ID":"aa11bb22cc33","CPUPerc":"0.04%","MemUsage":"43.12MB / 1.944GiB","NetIO":"0B / 0B"}"#,
+            "\n",
+            "garbage line\n",
+        );
+        let map = parse_stats(stdout);
+        assert_eq!(map.len(), 2);
+        let first = map.get("9f2c1a3b4d5e").expect("first row");
+        assert_eq!(first.cpu, "3.10%");
+        // 内存只留用量，不要 " / 上限"。
+        assert_eq!(first.mem, "186.66MB");
+        // NetIO 是 `rx / tx`：前者是下载。
+        assert_eq!(first.net_down, "1.2kB");
+        assert_eq!(first.net_up, "3.4kB");
+        let second = map.get("aa11bb22cc33").expect("second row");
+        assert_eq!(second.net_down, "0B");
+        assert_eq!(second.net_up, "0B");
     }
 
     #[test]

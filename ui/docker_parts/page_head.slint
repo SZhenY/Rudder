@@ -1,12 +1,11 @@
 //! Docker 功能页共用的页头：标题 + 搜索 + 刷新 + 主操作。
 //!
 //! 主操作在第一批统一置灰（后续版本支持），所以 `action-enabled` 默认 false。
-//! 三个按钮统一 28px 高、内容居中；宽度跟随文案，英文不会被裁。
+//! 三个按钮统一 32px 高、圆角与描边走主题令牌；宽度跟随文案，英文不会被裁。
 
-import { Theme } from "../theme.slint";
+import { Theme, AnimationSettings } from "../theme.slint";
 import { IconText } from "../components/text.slint";
 import { StateSurface } from "../components/interactive.slint";
-import { LineEdit } from "std-widgets.slint";
 
 export component DockerPageHead inherits Rectangle {
     in property <string> title;
@@ -30,59 +29,100 @@ export component DockerPageHead inherits Rectangle {
     height: 32px * Theme.ui-zoom;
 
     HorizontalLayout {
-        spacing: Theme.sp-8;
+        spacing: Theme.sp-10;
         // 标题 / 搜索 / 按钮统一按 32px 高对齐。
         cross-axis-alignment: center;
 
         Text {
             text: root.title;
             font-size: Theme.fs-lg;
-            font-weight: 600;
+            font-weight: 700;
             color: Theme.text-primary;
             vertical-alignment: center;
             overflow: elide;
         }
         Rectangle { horizontal-stretch: 1; }
 
-        // 窄窗也保留搜索：镜像仓库页的搜索是主入口，只收窄不隐藏。
-        //
-        // ⚠️ 必须包一层固定宽度：std 的 LineEdit 自带 `horizontal-stretch: 1`
-        // 和 `min-width: 160px`，直接放进布局会抢走 spacer 分到的空间，
-        // 把后面的刷新 / 主按钮挤出可视区。
+        // 搜索框：带前置放大镜图标的深色输入面，与参考设计一致。
         if root.show-search : Rectangle {
-            width: (root.tight ? 160px : 240px) * Theme.ui-zoom;
+            width: (root.tight ? 156px : 248px) * Theme.ui-zoom;
             height: 32px * Theme.ui-zoom;
+            border-radius: Theme.radius-md;
+            border-width: 1px;
+            border-color: search-input.has-focus ? Theme.accent : Theme.border-subtle;
+            background: Theme.bg-control-solid;
             clip: true;
+            animate border-color {
+                duration: AnimationSettings.enter-state();
+                easing: AnimationSettings.e-enter();
+                enabled: AnimationSettings.enabled;
+            }
 
-            LineEdit {
-                width: parent.width;
+            IconText {
+                x: 10px * Theme.ui-scale;
+                y: 0px;
+                width: 16px * Theme.ui-scale;
+                height: parent.height;
+                text: "\u{E8B6}";
+                font-size: 16px * Theme.ui-zoom;
+                color: search-input.has-focus ? Theme.accent : Theme.text-muted;
+                vertical-alignment: center;
+            }
+
+            if root.search-text == "" : Text {
+                x: 32px * Theme.ui-scale;
+                y: 0px;
+                width: max(1px, parent.width - 42px * Theme.ui-scale);
+                height: parent.height;
+                text: root.search-placeholder;
+                color: Theme.text-muted;
+                font-family: Theme.ui-font-family;
+                font-size: Theme.fs-sm;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            search-input := TextInput {
+                x: 32px * Theme.ui-scale;
+                y: 0px;
+                width: max(1px, parent.width - 40px * Theme.ui-scale);
                 height: parent.height;
                 text: root.search-text;
+                single-line: true;
+                color: Theme.text-primary;
                 font-family: Theme.ui-font-family;
-                placeholder-text: root.search-placeholder;
+                font-size: Theme.fs-sm;
+                vertical-alignment: center;
+                input-method-hints: Theme.plain-input-hints;
                 edited => { root.search-edited(self.text); }
             }
         }
 
         StateSurface {
-            width: (root.tight ? 30px : 66px) * Theme.ui-zoom;
+            width: (root.tight ? 32px : 72px) * Theme.ui-zoom;
             height: 32px * Theme.ui-zoom;
-            radius: Theme.radius-sm;
+            radius: Theme.radius-md;
+            base: Theme.bg-panel;
             outlined: true;
             clicked => { root.refresh(); }
             HorizontalLayout {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
                 alignment: center;
-                spacing: 4px * Theme.ui-zoom;
+                cross-axis-alignment: center;
+                spacing: 6px * Theme.ui-scale;
                 IconText {
                     text: "\u{E5D5}";
-                    font-size: 15px * Theme.ui-zoom;
-                    color: Theme.text-secondary;
+                    font-size: 16px * Theme.ui-zoom;
+                    color: Theme.text-primary;
                     vertical-alignment: center;
                 }
                 if !root.tight : Text {
                     text: @tr("Refresh");
                     font-size: Theme.fs-sm;
-                    color: Theme.text-secondary;
+                    color: Theme.text-primary;
                     vertical-alignment: center;
                 }
             }
@@ -91,21 +131,22 @@ export component DockerPageHead inherits Rectangle {
         if root.more-enabled : StateSurface {
             width: 32px * Theme.ui-zoom;
             height: 32px * Theme.ui-zoom;
-            radius: Theme.radius-sm;
+            radius: Theme.radius-md;
+            base: Theme.bg-panel;
             outlined: true;
             clicked => { root.more(); }
             IconText {
                 text: "\u{E5D4}";
                 font-size: 16px * Theme.ui-zoom;
-                color: Theme.text-secondary;
+                color: Theme.text-primary;
                 centered: true;
             }
         }
 
         if root.action-label != "" && root.primary-action : Rectangle {
-            width: max(88px * Theme.ui-zoom, action-text.preferred-width + 52px * Theme.ui-zoom);
+            width: max(88px * Theme.ui-zoom, action-text.preferred-width + 48px * Theme.ui-zoom);
             height: 32px * Theme.ui-zoom;
-            border-radius: Theme.radius-sm;
+            border-radius: Theme.radius-md;
             background: action-hit.has-hover && root.action-enabled ? Theme.accent-hover : Theme.accent;
             opacity: root.action-enabled ? 1 : 0.45;
 
@@ -116,17 +157,23 @@ export component DockerPageHead inherits Rectangle {
             }
 
             HorizontalLayout {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
                 alignment: center;
-                spacing: 4px * Theme.ui-zoom;
+                cross-axis-alignment: center;
+                spacing: 5px * Theme.ui-scale;
                 IconText {
                     text: "\u{E145}";
-                    font-size: 16px * Theme.ui-zoom;
+                    font-size: 17px * Theme.ui-zoom;
                     color: #ffffff;
                     vertical-alignment: center;
                 }
                 action-text := Text {
                     text: root.action-label;
                     font-size: Theme.fs-sm;
+                    font-weight: 600;
                     color: #ffffff;
                     vertical-alignment: center;
                 }
@@ -136,7 +183,8 @@ export component DockerPageHead inherits Rectangle {
         if root.action-label != "" && !root.primary-action : StateSurface {
             width: max(76px * Theme.ui-zoom, action-label-text.preferred-width + 28px * Theme.ui-zoom);
             height: 32px * Theme.ui-zoom;
-            radius: Theme.radius-sm;
+            radius: Theme.radius-md;
+            base: Theme.bg-panel;
             outlined: true;
             interactive: root.action-enabled;
             opacity: root.action-enabled ? 1 : 0.55;

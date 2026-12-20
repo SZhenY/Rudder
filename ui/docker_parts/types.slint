@@ -22,7 +22,17 @@ export struct DockerContainer {
     state: string,     // running / exited / paused / created / restarting / dead
     status: string,    // docker 原文，如 "Up 3 hours"
     ports: string,
+    /// 第一条端口映射（列表胶囊只显示这一条，完整映射点开弹窗看）。
+    port-label: string,
     created: string,
+    /// `com.docker.compose.project`；非 compose 容器为空。
+    project: string,
+    /// 是否已采集到资源指标（`docker stats`）。停止的容器恒为 false。
+    metrics-known: bool,
+    cpu: string,
+    mem: string,
+    net-up: string,
+    net-down: string,
 }
 
 /// 概览页的资源统计；`-1` = 本轮尚未采集（界面显示破折号）。

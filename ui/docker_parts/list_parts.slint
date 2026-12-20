@@ -5,33 +5,38 @@
 import { Theme } from "../theme.slint";
 import { IconText } from "../components/text.slint";
 
-/// 36px 图标块，右下角可带一个 8px 状态点。
+/// 40px 图标块，主题色淡底，右下角可带一个 10px 状态点。
 export component DockerIconTile inherits Rectangle {
     in property <string> glyph;
-    in property <length> box: 36px * Theme.ui-zoom;
-    in property <length> glyph-size: 18px * Theme.ui-zoom;
+    in property <length> box: 40px * Theme.ui-zoom;
+    in property <length> glyph-size: 20px * Theme.ui-zoom;
     in property <bool> show-badge: false;
     in property <brush> badge: Theme.success;
+    in property <brush> badge-ring: Theme.bg-elevated;
 
     width: root.box;
     height: root.box;
-    border-radius: Theme.radius-sm;
-    background: Theme.bg-panel;
+    border-radius: 10px * Theme.ui-zoom;
+    background: Theme.accent-solid.with-alpha(0.14);
+    border-width: 1px;
+    border-color: Theme.accent-solid.with-alpha(0.20);
 
     IconText {
         text: root.glyph;
         font-size: root.glyph-size;
-        color: Theme.text-secondary;
+        color: Theme.accent;
         centered: true;
     }
 
     if root.show-badge : Rectangle {
-        x: root.width - 12px * Theme.ui-zoom;
-        y: root.height - 12px * Theme.ui-zoom;
-        width: 8px * Theme.ui-zoom;
-        height: 8px * Theme.ui-zoom;
-        border-radius: 4px * Theme.ui-zoom;
+        x: root.width - 13px * Theme.ui-zoom;
+        y: root.height - 13px * Theme.ui-zoom;
+        width: 11px * Theme.ui-zoom;
+        height: 11px * Theme.ui-zoom;
+        border-radius: 6px * Theme.ui-zoom;
         background: root.badge;
+        border-width: 2px * Theme.ui-zoom;
+        border-color: root.badge-ring;
     }
 }
 
