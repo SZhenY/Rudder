@@ -5,6 +5,23 @@ All notable changes are documented here. 本文件记录所有重要变更。
 
 ## [Unreleased]
 
+## [0.8.4] - 2026-12-20
+
+### 新增 / Added
+
+- **容器页完整写操作**：
+  - 两行式列表：第一行名称 / 项目或镜像 / 状态，第二行短 ID / 内存 / CPU / 上下行流量；随 10 秒刷新拍采集 `docker stats`。
+  - 新建容器三步向导（基本信息 / 高级设置 / 确认）：支持镜像、名称、CPU 权重、内存上限、开机自启、端口、网络（自定义 / host / none，含固定 IP）、存储、环境变量、41 项 Docker 标准 capability 与启动命令，参数全走白名单。
+  - 容器详情独立窗口：概览 / 监控 / 设置三页签，2 秒采样、保留 2 分钟 CPU / 内存 / 上下行曲线；设置页只读，可「按此配置创建新容器」。
+  - 复制容器按源配置克隆，宿主端口随机分配、固定 IP 清空；导出支持配置 JSON（含全部标签、挂载、环境变量、功能与命令）与文件系统 tar（`docker export`，经 SFTP 下载）；导入 JSON 预填向导，名称冲突自动加序号。
+- MCP 新增 4 个容器工具：`docker_inspect_container` / `docker_container_stats` / `docker_create_container` / `docker_export_container_config`。
+
+### 变更 / Changed
+
+- 容器详情端口去重：`docker inspect` 对同一映射返回的 IPv4 / IPv6 两条记录只保留一条。
+- 容器列表端口胶囊去掉 `0.0.0.0:` 前缀，避免长文本挤压行内布局。
+- 容器向导与详情窗排版调整：修复滚动区内容拉伸、控件无法滚动、行内元素双倍占位导致的空白。
+
 ## [0.8.3-beta3] - 2026-12-06
 
 ### 新增 / Added

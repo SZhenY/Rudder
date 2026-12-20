@@ -118,7 +118,7 @@ open /Applications/rudder.app
 - [x] 平台视觉适配：macOS 更圆润的圆角 / 悬浮细滚动条 / 柔和卡片阴影，统一自绘风格
 - [x] **渲染档位只有「GPU / 软件」两档**：GPU 走 wgpu（macOS Metal / Windows D3D12 / Linux
   Vulkan），Windows / Linux 首次启动自动探测，没有可用 GPU 时自动落到软件渲染
-- [x] **Docker 管理**（远端 Docker CLI）：按主机查看与管理容器 / Compose 项目 / 本地镜像 / 网络，并在当前主机上搜索镜像仓库；镜像支持拉取、导入、导出与清理；详见 [Docker 管理](#docker-管理)
+- [x] **Docker 管理**（远端 Docker CLI）：按主机查看与管理容器 / Compose 项目 / 本地镜像 / 网络，并在当前主机上搜索镜像仓库；容器支持新建、详情、克隆、导出与导入配置，镜像支持拉取、导入、导出与清理；详见 [Docker 管理](#docker-管理)
 
 彩色 emoji 图形来自 [Twemoji](https://github.com/jdecked/twemoji)，按
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 使用；内嵌字体与图标字体的许可
@@ -172,7 +172,7 @@ Docker 页通过当前 SSH 会话在远端执行 `docker` 命令，本地无需�
 
 ### 当前限制
 
-- 镜像页的「推送」与「用镜像创建容器」仍置灰 —— 需要新建容器请到容器页走「+ 新建容器」；镜像仓库页保持只读搜索。
+- 镜像页的「推送」与「用镜像创建容器」仍置灰 —— 需要新建容器请到容器页走「+ 添加容器」；镜像仓库页保持只读搜索。
 - 私有仓库登录只支持在界面里使用；MCP 的 `docker_pull_image` 不带凭据。
 - 镜像仓库搜索依赖远端 `docker search` 与 registry 配置，结果上限 100 条。
 
