@@ -1705,3 +1705,102 @@ msgstr "Create from this config"
 
 msgid "Add container"
 msgstr "Add container"
+
+msgid "Add environment variables applied to the container."
+msgstr "Add environment variables applied to the container."
+
+msgid "Added capabilities"
+msgstr "Added capabilities"
+
+msgid "All"
+msgstr "All"
+
+msgid "CPU usage (%)"
+msgstr "CPU usage (%)"
+
+msgid "Capabilities configure the privileges available to the container."
+msgstr "Capabilities configure the privileges available to the container."
+
+msgid "Container path"
+msgstr "Container path"
+
+msgid "Container port"
+msgstr "Container port"
+
+msgid "Host path or volume"
+msgstr "Host path or volume"
+
+msgid "Host port"
+msgstr "Host port"
+
+msgid "Image name"
+msgstr "Image name"
+
+msgid "Map a host port to a container port. Leave the host port empty to assign one automatically."
+msgstr "Map a host port to a container port. Leave the host port empty to assign one automatically."
+
+msgid "Map container storage to a host path or volume."
+msgstr "Map container storage to a host path or volume."
+
+msgid "Memory usage (%)"
+msgstr "Memory usage (%)"
+
+msgid "Network realtime"
+msgstr "Network realtime"
+
+msgid "No"
+msgstr "No"
+
+msgid "Optional static IPv4"
+msgstr "Optional static IPv4"
+
+msgid "Permission"
+msgstr "Permission"
+
+msgid "Please enter container name"
+msgstr "Please enter container name"
+
+msgid "Please enter image name"
+msgstr "Please enter image name"
+
+msgid "Port settings"
+msgstr "Port settings"
+
+msgid "Protocol"
+msgstr "Protocol"
+
+msgid "Read only"
+msgstr "Read only"
+
+msgid "Read-write"
+msgstr "Read-write"
+
+msgid "Select networks to attach"
+msgstr "Select networks to attach"
+
+msgid "Select run mode"
+msgstr "Select run mode"
+
+msgid "Type"
+msgstr "Type"
+
+msgid "Type an image name to browse public repositories"
+msgstr "Type an image name to browse public repositories"
+
+msgid "Value"
+msgstr "Value"
+
+msgid "Variable name"
+msgstr "Variable name"
+
+msgid "Yes"
+msgstr "Yes"
+
+msgid "You will choose the save location and file name on the next step."
+msgstr "You will choose the save location and file name on the next step."
+
+msgid "A gateway requires a subnet"
+msgstr "A gateway requires a subnet"
+
+msgid "Run as privileged container"
+msgstr "Run as privileged container"

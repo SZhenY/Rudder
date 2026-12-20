@@ -57,6 +57,8 @@ struct DetailState {
     /// 采样拍数：每 15 拍（约 30s）重新 inspect 一次，容器状态可能在窗口开着时变化。
     ticks: u32,
     timer: Option<slint::Timer>,
+    /// 启停/重启后延时刷新一次详情（保持 Timer 存活直到触发）。
+    action_timer: Option<slint::Timer>,
 }
 
 thread_local! {
@@ -104,6 +106,7 @@ pub(crate) fn open(
     detail.set_overview(empty_model());
     detail.set_settings(empty_model());
     detail.set_stats_ready(false);
+    detail.set_has_ports(false);
     clear_curves(&detail);
     sub_windows::reveal_detail(window, &detail);
 
@@ -117,6 +120,75 @@ pub(crate) fn open(
         detail.on_duplicate(move || {
             if let Some(w) = weak.upgrade() {
                 clone_container(&w, &runtime, &handles, &key_owned, &id_owned);
+            }
+        });
+    }
+
+    // 头部启停/重启：复用主 Docker 控制器的 act，操作完成后刷新一次详情与采样。
+    {
+        let weak = window.as_weak();
+        let runtime_owned = runtime.clone();
+        let handles_owned = handles.clone();
+        let key_owned = key.to_string();
+        let id_owned = id.to_string();
+        detail.on_action(move |kind| {
+            let Some(w) = weak.upgrade() else { return };
+            super::act(&w, &runtime_owned, &handles_owned, &key_owned, &id_owned, kind);
+            let weak2 = weak.clone();
+            let rt = runtime_owned.clone();
+            let hs = handles_owned.clone();
+            let key2 = key_owned.clone();
+            let id2 = id_owned.clone();
+            let timer = slint::Timer::default();
+            timer.start(
+                slint::TimerMode::SingleShot,
+                Duration::from_millis(900),
+                move || {
+                    let Some(w) = weak2.upgrade() else { return };
+                    let same = STATE.with(|s| {
+                        let s = s.borrow();
+                        s.key == key2 && s.container_id == id2
+                    });
+                    if same {
+                        fetch_inspect(&w, &rt, &hs);
+                        sample_once(&w, &rt, &hs);
+                    }
+                },
+            );
+            STATE.with(|s| s.borrow_mut().action_timer = Some(timer));
+        });
+    }
+
+    // 头部日志 / 端口映射 / 终端入口。
+    {
+        let weak = window.as_weak();
+        let runtime_owned = runtime.clone();
+        let handles_owned = handles.clone();
+        let key_owned = key.to_string();
+        let id_owned = id.to_string();
+        detail.on_open_logs(move || {
+            if let Some(w) = weak.upgrade() {
+                super::fetch_logs(&w, &runtime_owned, &handles_owned, &key_owned, &id_owned);
+            }
+        });
+    }
+    {
+        let weak = window.as_weak();
+        let key_owned = key.to_string();
+        let id_owned = id.to_string();
+        detail.on_open_ports(move || {
+            if let Some(w) = weak.upgrade() {
+                super::open_port_map(&w, &key_owned, &id_owned);
+            }
+        });
+    }
+    {
+        let weak = window.as_weak();
+        let key_owned = key.to_string();
+        let id_owned = id.to_string();
+        detail.on_open_terminal(move || {
+            if let Some(w) = weak.upgrade() {
+                super::open_terminal(&w, &key_owned, &id_owned);
             }
         });
     }
@@ -346,6 +418,7 @@ fn apply_detail() {
     detail.set_state_key(info.state.as_str().into());
     detail.set_state_label(state_label(&info.state).into());
     detail.set_status_line(status_line(&info).into());
+    detail.set_has_ports(!info.ports.is_empty());
     detail.set_overview(sections_to_model(overview_sections(&info)));
     detail.set_settings(sections_to_model(setting_sections(&info)));
 }
@@ -420,24 +493,31 @@ fn sections_to_model(sections: Vec<DetailSection>) -> ModelRc<DetailSection> {
 }
 
 fn overview_sections(info: &parse::ContainerDetail) -> Vec<DetailSection> {
-    let mut basic = vec![
+    let cpu = if info.cpu_shares == 0 {
+        t("自动", "Auto").to_string()
+    } else {
+        info.cpu_shares.to_string()
+    };
+    let memory = if info.memory == 0 {
+        t("自动", "Auto").to_string()
+    } else {
+        format_bytes(info.memory as f64)
+    };
+    let basic = vec![
+        row(t("容器名称", "Container name"), info.name.clone()),
         mono_row(t("容器 ID", "Container ID"), info.id.clone()),
-        mono_row(t("镜像", "Image"), info.image.clone()),
+        mono_row(t("镜像名称", "Image name"), info.image.clone()),
         mono_row(t("镜像 ID", "Image ID"), info.image_id.clone()),
+        row(t("启动时间", "Started at"), info.started_at.clone()),
         row(t("创建时间", "Created"), info.created.clone()),
+        row(t("CPU 权重", "CPU shares"), cpu),
+        row(t("内存限制", "Memory limit"), memory),
     ];
-    if !info.command.is_empty() {
-        basic.push(mono_row(t("启动命令", "Command"), info.command.clone()));
-    }
-    if !info.entrypoint.is_empty() {
-        basic.push(mono_row(t("入口命令", "Entrypoint"), info.entrypoint.clone()));
-    }
 
     let mut status = vec![
         row(t("状态", "State"), state_label(&info.state)),
         row(t("PID", "PID"), info.pid.to_string()),
         row(t("重启次数", "Restart count"), info.restart_count.to_string()),
-        row(t("启动于", "Started at"), info.started_at.clone()),
         row(t("结束于", "Finished at"), info.finished_at.clone()),
         row(t("网络模式", "Network mode"), info.network_mode.clone()),
     ];
@@ -452,11 +532,47 @@ fn overview_sections(info: &parse::ContainerDetail) -> Vec<DetailSection> {
     let network_text: Vec<String> = info.networks.iter().map(|n| n.display()).collect();
     push_list(&mut networks, t("网络", "Network"), &network_text);
 
+    let mut storage = Vec::new();
+    let mount_text: Vec<String> = info.mounts.iter().map(|m| m.display()).collect();
+    push_list(&mut storage, t("挂载", "Mount"), &mount_text);
+
+    let mut caps = vec![row(
+        t("特权模式", "Privileged"),
+        if info.privileged {
+            t("已启用", "Enabled").to_string()
+        } else {
+            t("已禁用", "Disabled").to_string()
+        },
+    )];
+    push_list(&mut caps, "cap-add", &info.cap_add);
+    push_list(&mut caps, "cap-drop", &info.cap_drop);
+
+    let mut env = Vec::new();
+    push_list(&mut env, t("变量", "Variable"), &info.env);
+
+    let mut command = Vec::new();
+    if !info.entrypoint.is_empty() {
+        command.push(mono_row(t("入口命令", "Entrypoint"), info.entrypoint.clone()));
+    }
+    if !info.command.is_empty() {
+        command.push(mono_row(t("启动命令", "Command"), info.command.clone()));
+    }
+    if command.is_empty() {
+        command.push(row(
+            t("启动命令", "Command"),
+            t("使用镜像默认", "Image default").to_string(),
+        ));
+    }
+
     vec![
         section(t("基本信息", "Basic info").to_string(), basic),
         section(t("状态", "State").to_string(), status),
         section(t("端口", "Ports").to_string(), ports),
         section(t("网络", "Networks").to_string(), networks),
+        section(t("存储", "Storage").to_string(), storage),
+        section(t("功能", "Capabilities").to_string(), caps),
+        section(t("环境变量", "Environment").to_string(), env),
+        section(t("启动命令", "Command").to_string(), command),
     ]
 }
 

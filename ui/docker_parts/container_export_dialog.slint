@@ -1,44 +1,48 @@
 //! 导出容器弹窗：选类型（配置 JSON / 文件系统 tar），确认后由 Rust 侧弹保存框。
 //!
-//! 只负责「选什么」，不负责「存哪里」—— rfd 是同步阻塞调用，放在回调里做。
+//! 排版参考新版导出弹窗：标题带容器名、单选类型行、当前类型说明文案、
+//! 底部取消 / 主色导出按钮。只负责「选什么」，保存位置由 Rust 的 rfd 保存框决定。
 
 import { Theme } from "../theme.slint";
-import { GhostButton } from "../widgets.slint";
-import { StateSurface } from "../components/interactive.slint";
 import { DockerModalShell } from "dialog_shell.slint";
 
-/// 单选卡：标题 + 一句说明。
-component KindCard inherits Rectangle {
-    in property <string> title;
-    in property <string> desc;
+component KindRadio inherits Rectangle {
+    in property <string> label;
     in property <bool> selected: false;
     callback picked();
 
-    height: 58px * Theme.ui-scale;
-    border-radius: Theme.radius-md;
-    border-width: 1px;
-    border-color: root.selected ? Theme.accent-solid : Theme.border-subtle;
-    background: root.selected ? Theme.accent-tint : Theme.bg-reading;
+    height: 24px * Theme.ui-scale;
+    background: transparent;
 
-    VerticalLayout {
-        padding-left: Theme.sp-10;
-        padding-right: Theme.sp-10;
-        padding-top: Theme.sp-8;
-        padding-bottom: Theme.sp-8;
-        spacing: 2px;
-
-        Text {
-            text: root.title;
-            font-size: Theme.fs-sm;
-            font-weight: 600;
-            color: Theme.text-primary;
+    HorizontalLayout {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        spacing: 8px * Theme.ui-scale;
+        cross-axis-alignment: center;
+        Rectangle {
+            width: 16px * Theme.ui-scale;
+            height: 16px * Theme.ui-scale;
+            border-radius: 8px * Theme.ui-scale;
+            border-width: 1px;
+            border-color: root.selected ? Theme.accent : Theme.border-strong;
+            background: Theme.bg-control-solid;
+            Rectangle {
+                width: 8px * Theme.ui-scale;
+                height: 8px * Theme.ui-scale;
+                x: 4px * Theme.ui-scale;
+                y: 4px * Theme.ui-scale;
+                border-radius: 4px * Theme.ui-scale;
+                background: Theme.accent;
+                visible: root.selected;
+            }
         }
         Text {
-            text: root.desc;
-            font-size: Theme.fs-xs;
-            color: Theme.text-muted;
-            wrap: word-wrap;
-            overflow: elide;
+            text: root.label;
+            font-size: Theme.fs-md;
+            color: Theme.text-primary;
+            vertical-alignment: center;
         }
     }
 
@@ -58,52 +62,98 @@ export component DockerContainerExportDialog inherits Rectangle {
     callback dismiss();
 
     DockerModalShell {
-        title: @tr("Export container") + (root.container != "" ? "  ·  " + root.container : "");
-        card-width: 480px * Theme.ui-zoom;
+        title: root.container != ""
+            ? @tr("Export") + " " + root.container
+            : @tr("Export container");
+        card-width: min(520px * Theme.ui-zoom, max(360px * Theme.ui-zoom, root.width - 48px * Theme.ui-zoom));
         dismiss => { root.dismiss(); }
 
         Text {
-            text: @tr("Choose what to export, then pick a location on this computer.");
+            text: @tr("Type");
+            font-size: Theme.fs-md;
+            font-weight: 600;
+            color: Theme.text-primary;
+        }
+
+        HorizontalLayout {
+            spacing: 24px * Theme.ui-scale;
+            cross-axis-alignment: center;
+            KindRadio {
+                label: @tr("Configuration (JSON)");
+                selected: root.kind == "config";
+                picked => { root.select-kind("config"); }
+            }
+            KindRadio {
+                label: @tr("Filesystem (tar)");
+                selected: root.kind == "fs";
+                picked => { root.select-kind("fs"); }
+            }
+        }
+
+        Text {
+            text: root.kind == "fs"
+                ? @tr("docker export — the container filesystem without image metadata. Can be several GB.")
+                : @tr("A few KB: image, ports, volumes, environment, capabilities, command. Import it to recreate the container.");
             font-size: Theme.fs-sm;
             color: Theme.text-secondary;
             wrap: word-wrap;
+            line-height-factor: 1.4;
         }
 
-        KindCard {
-            title: @tr("Configuration (JSON)");
-            desc: @tr("A few KB: image, ports, volumes, environment, capabilities, command. Import it to recreate the container.");
-            selected: root.kind == "config";
-            picked => { root.select-kind("config"); }
+        Rectangle {
+            height: 1px;
+            background: Theme.border-subtle;
         }
 
-        KindCard {
-            title: @tr("Filesystem (tar)");
-            desc: @tr("docker export — the container filesystem without image metadata. Can be several GB.");
-            selected: root.kind == "fs";
-            picked => { root.select-kind("fs"); }
+        Text {
+            text: @tr("You will choose the save location and file name on the next step.");
+            font-size: Theme.fs-xs;
+            color: Theme.text-muted;
+            wrap: word-wrap;
         }
 
         HorizontalLayout {
             spacing: Theme.sp-8;
-
+            cross-axis-alignment: center;
             Rectangle { horizontal-stretch: 1; background: transparent; }
 
-            GhostButton {
-                width: 76px * Theme.ui-zoom;
-                height: 30px * Theme.ui-zoom;
-                text: @tr("Cancel");
-                clicked => { root.dismiss(); }
-            }
-            StateSurface {
-                width: 96px * Theme.ui-zoom;
-                height: 30px * Theme.ui-zoom;
-                radius: Theme.radius-sm;
-                interactive: true;
-                clicked => { root.confirm(); }
+            Rectangle {
+                width: 88px * Theme.ui-zoom;
+                height: 38px * Theme.ui-zoom;
+                border-radius: Theme.radius-md;
+                border-width: 1px;
+                border-color: cancel-hit.has-hover ? Theme.border-strong : Theme.border-subtle;
+                background: cancel-hit.has-hover ? Theme.state-hover : Theme.bg-control-solid;
+                cancel-hit := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.dismiss(); }
+                }
                 Text {
-                    text: @tr("Export");
+                    x: 0px; y: 0px;
+                    width: parent.width; height: parent.height;
+                    text: @tr("Cancel");
                     font-size: Theme.fs-md;
                     color: Theme.text-primary;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+            Rectangle {
+                width: 108px * Theme.ui-zoom;
+                height: 38px * Theme.ui-zoom;
+                border-radius: Theme.radius-md;
+                background: export-hit.has-hover ? Theme.accent-hover : Theme.accent;
+                export-hit := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.confirm(); }
+                }
+                Text {
+                    x: 0px; y: 0px;
+                    width: parent.width; height: parent.height;
+                    text: @tr("Export");
+                    font-size: Theme.fs-md;
+                    font-weight: 600;
+                    color: #ffffff;
                     horizontal-alignment: center;
                     vertical-alignment: center;
                 }

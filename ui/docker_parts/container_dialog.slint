@@ -3,14 +3,13 @@
 //! 草稿由 Rust 持有（`ContainerDraft`），Slint 只做渲染与上报编辑事件：
 //! 每次输入都回写一次属性，避免在 Slint 侧维护可变模型导致光标跳动。
 //!
-//! 弹窗外壳复用 `DockerModalShell`（实心卡片 + 可拖动标题栏），内容区用
-//! `ScrollView`，三个步骤共用同一个固定高度，切换时弹窗不跳高。
+//! 布局参考新版 Docker 管理界面：更大的卡片弹窗、编号步骤条、分组折叠卡片、
+//! 三列可选功能/网络、以及确认页的多列表格。
 
 import { Theme, AnimationSettings } from "../theme.slint";
 import { IconText } from "../components/text.slint";
 import { StateSurface } from "../components/interactive.slint";
 import { ScrollView, Slider } from "std-widgets.slint";
-import { GhostButton } from "../widgets.slint";
 import { DockerModalShell } from "dialog_shell.slint";
 
 /// 一条端口映射草稿。
@@ -33,10 +32,15 @@ export struct EnvDraft {
     value: string,
 }
 
-/// 可选网络 + 是否勾选。
+/// 可选网络 + 是否勾选 + 网络信息（用于高级设置与确认页的表格）。
 export struct NetworkChoice {
     name: string,
     selected: bool,
+    driver: string,
+    subnet: string,
+    gateway: string,
+    ipv4: string,
+    ipv6: string,
 }
 
 /// 可选 capability + 是否勾选。
@@ -64,21 +68,57 @@ export struct ContainerDraft {
     start-after: bool,
 }
 
-/// 带标题的输入框：值由 Rust 持有，编辑即上报。
-component DraftInput inherits VerticalLayout {
-    alignment: start;
+/// 带标题的单行输入框：值由 Rust 持有，编辑即上报。
+component DraftField inherits VerticalLayout {
     in property <string> label;
+    in property <string> placeholder;
     in property <string> hint;
     in property <string> text;
+    in property <bool> required: false;
     in property <bool> invalid: false;
     in property <bool> auto-focus: false;
+    in property <bool> mono: false;
+    in property <bool> show-chevron: false;
+    in property <bool> dropdown-open: false;
+    in property <bool> taller: false;
     callback edited(string);
+    callback chevron();
+    callback focus-gained();
+    callback geometry(length, length, length, length);
 
-    spacing: Theme.sp-4;
+    property <length> abs-x: root.absolute-position.x;
+    property <length> abs-y: root.absolute-position.y;
+    property <length> abs-w: root.width;
+    property <length> abs-h: root.height;
+
+    changed abs-x => { root.geometry(root.abs-x, root.abs-y, root.abs-w, root.abs-h); }
+    changed abs-y => { root.geometry(root.abs-x, root.abs-y, root.abs-w, root.abs-h); }
+    changed abs-w => { root.geometry(root.abs-x, root.abs-y, root.abs-w, root.abs-h); }
+    changed abs-h => { root.geometry(root.abs-x, root.abs-y, root.abs-w, root.abs-h); }
+    changed text => {
+        if (!input.has-focus) { input.text = root.text; }
+    }
+
+    spacing: 6px * Theme.ui-scale;
+    alignment: start;
 
     HorizontalLayout {
-        spacing: Theme.sp-8;
-        Text { text: root.label; font-size: Theme.fs-sm; color: Theme.text-secondary; vertical-alignment: center; horizontal-stretch: 1; }
+        spacing: 6px * Theme.ui-scale;
+        cross-axis-alignment: center;
+        Text {
+            text: root.label;
+            font-size: Theme.fs-md;
+            font-weight: 600;
+            color: Theme.text-primary;
+            vertical-alignment: center;
+        }
+        if root.required : Text {
+            text: "*";
+            font-size: Theme.fs-md;
+            color: Theme.danger;
+            vertical-alignment: center;
+        }
+        Rectangle { horizontal-stretch: 1; }
         if root.hint != "" : Text {
             text: root.hint;
             font-size: Theme.fs-xs;
@@ -89,43 +129,180 @@ component DraftInput inherits VerticalLayout {
     }
 
     Rectangle {
-        height: 30px * Theme.ui-scale;
-        border-radius: Theme.radius-sm;
+        height: (root.taller ? 76px : 40px) * Theme.ui-zoom;
+        border-radius: Theme.radius-md;
         border-width: 1px;
         border-color: input.has-focus ? Theme.accent : (root.invalid ? Theme.danger : Theme.border-subtle);
         background: Theme.bg-control-solid;
+        clip: true;
+        animate border-color {
+            duration: AnimationSettings.enter-state();
+            easing: AnimationSettings.e-enter();
+            enabled: AnimationSettings.enabled;
+        }
+
+        if root.text == "" && root.placeholder != "" : Text {
+            x: 12px * Theme.ui-scale;
+            y: root.taller ? 12px * Theme.ui-scale : 0px;
+            width: max(1px, parent.width - 24px * Theme.ui-scale - (root.show-chevron ? 36px * Theme.ui-scale : 0px));
+            height: root.taller ? parent.height - 18px * Theme.ui-scale : parent.height;
+            text: root.placeholder;
+            font-family: root.mono ? Theme.term-font-family : Theme.ui-font-family;
+            font-size: Theme.fs-md;
+            color: Theme.text-muted;
+            vertical-alignment: root.taller ? top : center;
+            overflow: elide;
+        }
 
         input := TextInput {
-            x: 8px * Theme.ui-scale;
-            y: 0px;
-            width: parent.width - 16px * Theme.ui-scale;
-            height: parent.height;
+            x: 12px * Theme.ui-scale;
+            y: root.taller ? 12px * Theme.ui-scale : 0px;
+            width: max(1px, parent.width - 24px * Theme.ui-scale - (root.show-chevron ? 36px * Theme.ui-scale : 0px));
+            height: root.taller ? parent.height - 18px * Theme.ui-scale : parent.height;
             text: root.text;
-            single-line: true;
+            single-line: !root.taller;
+            wrap: root.taller ? word-wrap : no-wrap;
             color: Theme.text-primary;
-            font-size: Theme.fs-sm;
+            font-family: root.mono ? Theme.term-font-family : Theme.ui-font-family;
+            font-size: Theme.fs-md;
+            vertical-alignment: root.taller ? top : center;
+            input-method-hints: Theme.plain-input-hints;
             edited => { root.edited(self.text); }
+            changed has-focus => {
+                if (self.has-focus) { root.focus-gained(); }
+            }
+        }
+
+        if root.show-chevron : Rectangle {
+            x: parent.width - 36px * Theme.ui-scale;
+            y: 0px;
+            width: 36px * Theme.ui-scale;
+            height: parent.height;
+            background: ta.has-hover ? Theme.state-hover : transparent;
+            IconText {
+                text: root.dropdown-open ? "\u{E5CE}" : "\u{E5CF}";
+                font-size: 18px * Theme.ui-zoom;
+                color: root.dropdown-open ? Theme.accent : Theme.text-secondary;
+                centered: true;
+            }
+            ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.chevron(); }
+            }
         }
     }
 
-    init => { if (root.auto-focus) { input.focus(); } }
+    init => {
+        if (root.auto-focus) { input.focus(); }
+        root.geometry(root.abs-x, root.abs-y, root.abs-w, root.abs-h);
+    }
 }
 
-/// 行内「移除」链接（固定宽度，避免裸 TouchArea 没有尺寸）。
-component RemoveLink inherits Rectangle {
+/// 行内小输入框（端口 / 挂载 / 环境变量行使用）。
+component RowInput inherits Rectangle {
+    in property <string> text;
+    in property <string> placeholder;
+    in property <bool> mono: false;
+    callback edited(string);
+
+    height: 34px * Theme.ui-zoom;
+    border-radius: Theme.radius-sm;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.accent : Theme.border-subtle;
+    background: Theme.bg-control-solid;
+    clip: true;
+
+    changed text => {
+        if (!input.has-focus) { input.text = root.text; }
+    }
+
+    if root.text == "" && root.placeholder != "" : Text {
+        x: 10px * Theme.ui-scale;
+        y: 0px;
+        width: max(1px, parent.width - 20px * Theme.ui-scale);
+        height: parent.height;
+        text: root.placeholder;
+        font-size: Theme.fs-sm;
+        color: Theme.text-muted;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    input := TextInput {
+        x: 10px * Theme.ui-scale;
+        y: 0px;
+        width: max(1px, parent.width - 20px * Theme.ui-scale);
+        height: parent.height;
+        text: root.text;
+        single-line: true;
+        color: Theme.text-primary;
+        font-family: root.mono ? Theme.term-font-family : Theme.ui-font-family;
+        font-size: Theme.fs-sm;
+        vertical-alignment: center;
+        input-method-hints: Theme.plain-input-hints;
+        edited => { root.edited(self.text); }
+    }
+}
+
+/// 行尾删除按钮（×）。
+component RemoveIcon inherits Rectangle {
     callback clicked();
 
-    width: 52px * Theme.ui-scale;
-    height: 26px * Theme.ui-scale;
+    width: 28px * Theme.ui-zoom;
+    height: 28px * Theme.ui-zoom;
+    border-radius: Theme.radius-sm;
+    background: hit.has-hover ? Theme.state-hover : transparent;
 
-    Text {
-        text: @tr("remove");
-        font-size: Theme.fs-xs;
-        color: Theme.danger;
-        horizontal-alignment: center;
-        vertical-alignment: center;
+    hit := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
     }
-    TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    IconText {
+        text: "\u{E5CD}";
+        font-size: 16px * Theme.ui-zoom;
+        color: hit.has-hover ? Theme.danger : Theme.text-muted;
+        centered: true;
+    }
+}
+
+/// 描边的「+ 添加」胶囊按钮。
+component AddButton inherits Rectangle {
+    in property <string> label;
+    callback clicked();
+
+    width: add-text.preferred-width + 50px * Theme.ui-scale;
+    height: 36px * Theme.ui-zoom;
+    border-radius: Theme.radius-md;
+    border-width: 1px;
+    border-color: hit.has-hover ? Theme.accent : Theme.border-strong;
+    background: hit.has-hover ? Theme.state-hover : Theme.bg-control-solid;
+
+    hit := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        alignment: center;
+        cross-axis-alignment: center;
+        spacing: 6px * Theme.ui-scale;
+        IconText {
+            text: "\u{E145}";
+            font-size: 16px * Theme.ui-zoom;
+            color: Theme.text-primary;
+            vertical-alignment: center;
+        }
+        add-text := Text {
+            text: root.label;
+            font-size: Theme.fs-sm;
+            font-weight: 600;
+            color: Theme.text-primary;
+            vertical-alignment: center;
+        }
+    }
 }
 
 component DialogCheck inherits Rectangle {
@@ -134,32 +311,38 @@ component DialogCheck inherits Rectangle {
     in property <bool> interactive: true;
     callback toggled(bool);
 
-    height: 20px * Theme.ui-scale;
+    height: 26px * Theme.ui-scale;
     background: transparent;
 
     HorizontalLayout {
-        spacing: Theme.sp-8;
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        spacing: 8px * Theme.ui-scale;
         cross-axis-alignment: center;
         Rectangle {
-            width: 14px * Theme.ui-scale;
-            height: 14px * Theme.ui-scale;
-            border-radius: 3px * Theme.ui-scale;
+            width: 18px * Theme.ui-scale;
+            height: 18px * Theme.ui-scale;
+            border-radius: 4px * Theme.ui-scale;
             border-width: 1px;
             border-color: root.checked ? Theme.accent : Theme.border-strong;
-            background: Theme.bg-control-solid;
+            background: root.checked ? Theme.accent : Theme.bg-control-solid;
             IconText {
                 text: "\u{E5CA}";
-                font-size: 11px * Theme.ui-scale;
-                color: Theme.accent;
+                font-size: 13px * Theme.ui-scale;
+                color: #ffffff;
                 centered: true;
                 visible: root.checked;
             }
         }
         Text {
             text: root.label;
-            font-size: Theme.fs-sm;
-            color: Theme.text-secondary;
+            font-size: Theme.fs-md;
+            color: root.checked ? Theme.text-primary : Theme.text-secondary;
             vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
         }
     }
 
@@ -175,33 +358,37 @@ component DialogRadio inherits Rectangle {
     in property <bool> checked: false;
     callback picked();
 
-    height: 20px * Theme.ui-scale;
+    height: 26px * Theme.ui-scale;
     background: transparent;
 
     HorizontalLayout {
-        spacing: Theme.sp-6;
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        spacing: 8px * Theme.ui-scale;
         cross-axis-alignment: center;
         Rectangle {
-            width: 12px * Theme.ui-scale;
-            height: 12px * Theme.ui-scale;
-            border-radius: 6px * Theme.ui-scale;
+            width: 16px * Theme.ui-scale;
+            height: 16px * Theme.ui-scale;
+            border-radius: 8px * Theme.ui-scale;
             border-width: 1px;
             border-color: root.checked ? Theme.accent : Theme.border-strong;
             background: Theme.bg-control-solid;
             Rectangle {
-                width: 6px * Theme.ui-scale;
-                height: 6px * Theme.ui-scale;
-                x: 3px * Theme.ui-scale;
-                y: 3px * Theme.ui-scale;
-                border-radius: 3px * Theme.ui-scale;
+                width: 8px * Theme.ui-scale;
+                height: 8px * Theme.ui-scale;
+                x: 4px * Theme.ui-scale;
+                y: 4px * Theme.ui-scale;
+                border-radius: 4px * Theme.ui-scale;
                 background: Theme.accent;
                 visible: root.checked;
             }
         }
         Text {
             text: root.label;
-            font-size: Theme.fs-sm;
-            color: Theme.text-primary;
+            font-size: Theme.fs-md;
+            color: root.checked ? Theme.text-primary : Theme.text-secondary;
             vertical-alignment: center;
         }
     }
@@ -212,38 +399,45 @@ component DialogRadio inherits Rectangle {
     }
 }
 
-/// 折叠分节：标题一行 + 展开后的内容。高度由内容撑开（外层是 ScrollView）。
+/// 折叠分节卡片：深色标题条 + 展开后内容。
 component DraftSection inherits Rectangle {
     in property <string> title;
     in property <string> hint;
     in-out property <bool> open;
     callback toggled();
 
-    border-radius: Theme.radius-sm;
+    border-radius: Theme.radius-md;
     border-width: 1px;
     border-color: Theme.border-subtle;
     background: Theme.bg-panel;
+    clip: true;
 
     VerticalLayout {
-        padding: Theme.sp-8;
-        spacing: Theme.sp-6;
+        spacing: 0;
 
         header := Rectangle {
-            height: 20px * Theme.ui-scale;
-            background: transparent;
+            height: 42px * Theme.ui-zoom;
+            background: Theme.bg-root;
 
             HorizontalLayout {
-                spacing: Theme.sp-6;
-                Text {
-                    text: root.open ? "▾" : "▸";
-                    font-size: Theme.fs-xs;
-                    color: Theme.text-muted;
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                padding-left: 16px * Theme.ui-scale;
+                padding-right: 16px * Theme.ui-scale;
+                spacing: 10px * Theme.ui-scale;
+                cross-axis-alignment: center;
+                IconText {
+                    text: root.open ? "\u{E5CF}" : "\u{E5CC}";
+                    font-size: 18px * Theme.ui-zoom;
+                    color: Theme.text-secondary;
                     vertical-alignment: center;
-                    width: 12px * Theme.ui-scale;
                 }
                 Text {
                     text: root.title;
-                    font-size: Theme.fs-sm;
+                    font-size: Theme.fs-md;
+                    font-weight: 600;
                     color: Theme.text-primary;
                     vertical-alignment: center;
                 }
@@ -253,24 +447,37 @@ component DraftSection inherits Rectangle {
                     color: Theme.text-muted;
                     vertical-alignment: center;
                     horizontal-stretch: 1;
+                    horizontal-alignment: right;
                     overflow: elide;
                 }
             }
             TouchArea { mouse-cursor: pointer; clicked => { root.toggled(); } }
         }
 
-        // `@children` 不能放在条件元素里：用 0 高度 + clip 收起。
+        // 收起用 0 高度 + clip，避免 @children 落在条件元素里。
         body := Rectangle {
-            height: root.open ? inner.preferred-height : 0px;
+            height: root.open ? body-inner.preferred-height + 2 * Theme.sp-16 : 0px;
             clip: true;
             background: transparent;
 
-            inner := VerticalLayout {
-                spacing: Theme.sp-6;
+            body-inner := VerticalLayout {
+                x: Theme.sp-24;
+                y: Theme.sp-16;
+                width: max(1px, parent.width - 2 * Theme.sp-24);
+                spacing: Theme.sp-10;
+                alignment: start;
                 @children
             }
         }
     }
+}
+
+/// 确认页的多列表格表头单元。
+component TableHeadText inherits Text {
+    color: Theme.text-muted;
+    font-size: Theme.fs-xs;
+    vertical-alignment: center;
+    overflow: elide;
 }
 
 export component DockerContainerDialog inherits Rectangle {
@@ -299,18 +506,81 @@ export component DockerContainerDialog inherits Rectangle {
     private property <bool> open-volumes;
     private property <bool> open-env;
     private property <bool> open-caps;
-    /// 本地镜像列表是否展开（点选后自动收起）。
+    /// 本地镜像下拉是否展开（点选后自动收起）。
     private property <bool> image-list-open: false;
+    private property <length> image-panel-h: 34px * Theme.ui-scale
+        + (root.images.length == 0
+            ? 52px * Theme.ui-scale
+            : min(root.images.length, 8) * 34px * Theme.ui-scale
+                + max(0, min(root.images.length, 8) - 1) * 2px * Theme.ui-scale)
+        + Theme.sp-4;
+    private property <length> image-anchor-x: 0px;
+    private property <length> image-anchor-y: 0px;
+    private property <length> image-anchor-w: 240px * Theme.ui-zoom;
+    private property <length> image-anchor-h: 60px * Theme.ui-zoom;
     private property <bool> open-command;
 
     private property <bool> name-bad: root.draft.name != "" && !valid-name(root.draft.name);
     private property <bool> can-next: root.draft.image != "" && root.draft.name != "" && !root.name-bad;
     private property <bool> can-create: root.can-next && !root.creating;
 
+    scroll-reset := Timer {
+        interval: 1ms;
+        running: false;
+        triggered => {
+            scroll-reset.running = false;
+            wizard-scroll.content-y = 0px;
+        }
+    }
+
+    changed step => {
+        root.image-list-open = false;
+        scroll-reset.running = true;
+    }
+
+    blur-sink := FocusScope {
+        x: 0px;
+        y: 0px;
+        width: 1px;
+        height: 1px;
+    }
+
+    function blur-image() {
+        blur-sink.focus();
+    }
+
     /// 只查长度：字符白名单（首字符字母数字、其余 `_.-`）在命令层的
     /// `checked_container_name` 里校验 —— Slint 没有逐字符遍历字符串的能力。
     pure function valid-name(name: string) -> bool {
         return name.character-count > 0 && name.character-count <= 63;
+    }
+
+    /// 内存滑块档位与 `--memory` 文本的互转；导入的非常见值保留原样显示。
+    pure function mem-index(m: string) -> int {
+        if (m == "" || m == "0") { return 0; }
+        if (m == "64m") { return 1; }
+        if (m == "128m") { return 2; }
+        if (m == "256m") { return 3; }
+        if (m == "512m") { return 4; }
+        if (m == "1g") { return 5; }
+        if (m == "2g") { return 6; }
+        if (m == "4g") { return 7; }
+        if (m == "8g") { return 8; }
+        if (m == "16g") { return 9; }
+        return 0;
+    }
+
+    pure function mem-value(i: int) -> string {
+        if (i <= 0) { return ""; }
+        if (i == 1) { return "64m"; }
+        if (i == 2) { return "128m"; }
+        if (i == 3) { return "256m"; }
+        if (i == 4) { return "512m"; }
+        if (i == 5) { return "1g"; }
+        if (i == 6) { return "2g"; }
+        if (i == 7) { return "4g"; }
+        if (i == 8) { return "8g"; }
+        return "16g";
     }
 
     visible: self.open;
@@ -321,6 +591,12 @@ export component DockerContainerDialog inherits Rectangle {
         if (root.open) {
             root.step = 1;
             root.image-list-open = false;
+            root.open-ports = false;
+            root.open-network = true;
+            root.open-volumes = false;
+            root.open-env = false;
+            root.open-caps = false;
+            root.open-command = false;
         }
     }
 
@@ -334,150 +610,101 @@ export component DockerContainerDialog inherits Rectangle {
         height: parent.height;
         title: root.step == 1 ? @tr("Create container")
             : root.step == 2 ? @tr("Advanced settings") : @tr("Confirm");
-        card-width: 560px * Theme.ui-zoom;
+        card-width: min(720px * Theme.ui-zoom, max(420px * Theme.ui-zoom, root.width - 48px * Theme.ui-zoom));
         closable: !root.creating;
         dismiss => { root.dismiss(); }
 
-        // 步骤指示：限宽，否则圆圈会被拉到卡片两端、中间留下长空线。
+        // 步骤指示：圆圈 + 连线，当前步骤实心强调色。
         HorizontalLayout {
-            width: min(parent.width, 320px * Theme.ui-scale);
-            spacing: Theme.sp-8;
+            width: min(parent.width, 420px * Theme.ui-scale);
+            spacing: 8px * Theme.ui-scale;
             cross-axis-alignment: center;
+
             Rectangle {
-                width: 18px * Theme.ui-scale; height: 18px * Theme.ui-scale;
-                border-radius: 9px * Theme.ui-scale;
+                width: 24px * Theme.ui-scale; height: 24px * Theme.ui-scale;
+                border-radius: 12px * Theme.ui-scale;
                 background: root.step >= 1 ? Theme.accent : Theme.bg-control-solid;
-                Text { text: "1"; font-size: Theme.fs-xs; color: #ffffff; horizontal-alignment: center; vertical-alignment: center; }
+                border-width: root.step >= 1 ? 0px : 1px;
+                border-color: Theme.border-strong;
+                Text { text: "1"; font-size: Theme.fs-xs; font-weight: 600; color: root.step >= 1 ? #ffffff : Theme.text-muted; horizontal-alignment: center; vertical-alignment: center; }
             }
             Rectangle { height: 1px; horizontal-stretch: 1; background: root.step > 1 ? Theme.accent : Theme.border-subtle; }
             Rectangle {
-                width: 18px * Theme.ui-scale; height: 18px * Theme.ui-scale;
-                border-radius: 9px * Theme.ui-scale;
+                width: 24px * Theme.ui-scale; height: 24px * Theme.ui-scale;
+                border-radius: 12px * Theme.ui-scale;
                 background: root.step >= 2 ? Theme.accent : Theme.bg-control-solid;
-                Text { text: "2"; font-size: Theme.fs-xs; color: root.step >= 2 ? #ffffff : Theme.text-muted; horizontal-alignment: center; vertical-alignment: center; }
+                border-width: root.step >= 2 ? 0px : 1px;
+                border-color: Theme.border-strong;
+                Text { text: "2"; font-size: Theme.fs-xs; font-weight: 600; color: root.step >= 2 ? #ffffff : Theme.text-muted; horizontal-alignment: center; vertical-alignment: center; }
             }
             Rectangle { height: 1px; horizontal-stretch: 1; background: root.step > 2 ? Theme.accent : Theme.border-subtle; }
             Rectangle {
-                width: 18px * Theme.ui-scale; height: 18px * Theme.ui-scale;
-                border-radius: 9px * Theme.ui-scale;
+                width: 24px * Theme.ui-scale; height: 24px * Theme.ui-scale;
+                border-radius: 12px * Theme.ui-scale;
                 background: root.step >= 3 ? Theme.accent : Theme.bg-control-solid;
-                Text { text: "3"; font-size: Theme.fs-xs; color: root.step >= 3 ? #ffffff : Theme.text-muted; horizontal-alignment: center; vertical-alignment: center; }
+                border-width: root.step >= 3 ? 0px : 1px;
+                border-color: Theme.border-strong;
+                Text { text: "3"; font-size: Theme.fs-xs; font-weight: 600; color: root.step >= 3 ? #ffffff : Theme.text-muted; horizontal-alignment: center; vertical-alignment: center; }
             }
         }
 
         // 内容区：固定高度，切步骤不跳高。
         Rectangle {
-            height: 372px * Theme.ui-scale;
-            border-radius: Theme.radius-sm;
+            height: min(500px * Theme.ui-scale, max(360px * Theme.ui-scale, root.height - 250px * Theme.ui-zoom));
+            border-radius: Theme.radius-md;
             border-width: 1px;
             border-color: Theme.border-subtle;
-            background: Theme.bg-panel;
+            background: Theme.bg-reading;
 
-            // 显式铺满内容区：ScrollView 自身高度不锁定的话，内容会撑破卡片、
-            // 也拿不到滚动条与滚轮事件。
-            ScrollView {
+            wizard-scroll := ScrollView {
                 x: 0;
                 y: 0;
                 width: parent.width;
                 height: parent.height;
                 content-width: self.visible-width;
-                content-height: max(self.visible-height, body.preferred-height + 2 * Theme.sp-12);
+                content-height: max(self.visible-height, body.preferred-height + 2 * Theme.sp-16);
 
                 body := VerticalLayout {
-                    x: Theme.sp-12;
-                    y: Theme.sp-12;
-                    width: max(parent.visible-width - 2 * Theme.sp-12, 1px);
-                    // 必须给显式高度 + `alignment: start`：否则 ScrollView 会把 body
-                    // 撑到可见高度，布局再把富余高度摊给各子项（label 与输入框之间
-                    // 出现大片空白），同时内容溢出后也无法滚动。
-                    height: max(self.preferred-height, parent.visible-height - 2 * Theme.sp-12);
+                    x: Theme.sp-16;
+                    y: Theme.sp-16;
+                    width: max(parent.visible-width - 2 * Theme.sp-16, 1px);
+                    height: max(self.preferred-height, parent.visible-height - 2 * Theme.sp-16);
                     alignment: start;
-                    spacing: Theme.sp-10;
+                    spacing: Theme.sp-14;
 
                     // ---------- 第 1 步 ----------
                     if root.step == 1 : VerticalLayout {
-                        spacing: Theme.sp-10;
-                        DraftInput {
-                            label: @tr("Image");
+                        spacing: Theme.sp-20;
+
+                        image-field := DraftField {
+                            label: @tr("Image name");
+                            placeholder: @tr("Please enter image name");
                             hint: @tr("must exist locally or be pullable");
                             text: root.draft.image;
-                            auto-focus: true;
-                            edited => { root.set-field("image", self.text); }
-                        }
-                        // 本地镜像：点开一键填入，省得手打镜像名（打错只能等 create 报错）。
-                        if root.images.length > 0 : Rectangle {
-                            height: 20px * Theme.ui-scale;
-                            background: transparent;
-
-                            Text {
-                                x: 0;
-                                width: parent.width;
-                                text: (root.image-list-open ? "\u{25BE} " : "\u{25B8} ")
-                                    + @tr("Local images") + " (" + root.images.length + ")";
-                                font-size: Theme.fs-xs;
-                                color: Theme.accent;
-                                horizontal-alignment: left;
-                                vertical-alignment: center;
+                            show-chevron: true;
+                            dropdown-open: root.image-list-open;
+                            edited(value) => {
+                                root.set-field("image", value);
+                                root.image-list-open = false;
                             }
-                            TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => { root.image-list-open = !root.image-list-open; }
+                            focus-gained => { root.image-list-open = true; }
+                            chevron => { root.image-list-open = !root.image-list-open; }
+                            geometry(x, y, w, h) => {
+                                root.image-anchor-x = x - root.absolute-position.x;
+                                root.image-anchor-y = y - root.absolute-position.y;
+                                root.image-anchor-w = w;
+                                root.image-anchor-h = h;
                             }
                         }
 
-                        if root.image-list-open && root.images.length > 0 : Rectangle {
-                            height: min(
-                                root.images.length * 22px * Theme.ui-scale + Theme.sp-8,
-                                176px * Theme.ui-scale);
-                            border-radius: Theme.radius-sm;
-                            border-width: 1px;
-                            border-color: Theme.border-subtle;
-                            background: Theme.bg-panel;
-                            clip: true;
-
-                            ScrollView {
-                                content-width: self.visible-width;
-                                content-height: max(self.visible-height, image-list.preferred-height + Theme.sp-8);
-
-                                image-list := VerticalLayout {
-                                    x: Theme.sp-8;
-                                    y: Theme.sp-4;
-                                    width: max(parent.visible-width - 2 * Theme.sp-8, 1px);
-                                    alignment: start;
-                                    spacing: 1px;
-
-                                    for name in root.images : Rectangle {
-                                        height: 20px * Theme.ui-scale;
-                                        border-radius: Theme.radius-xs;
-                                        background: image-ta.has-hover ? Theme.state-hover : transparent;
-
-                                        Text {
-                                            x: Theme.sp-4;
-                                            width: parent.width - 2 * Theme.sp-4;
-                                            text: name;
-                                            font-size: Theme.fs-xs;
-                                            font-family: Theme.term-font-family;
-                                            color: Theme.text-primary;
-                                            vertical-alignment: center;
-                                            overflow: elide;
-                                        }
-                                        image-ta := TouchArea {
-                                            mouse-cursor: pointer;
-                                            clicked => {
-                                                root.set-field("image", name);
-                                                root.image-list-open = false;
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        DraftInput {
+                        DraftField {
                             label: @tr("Container name");
+                            placeholder: @tr("Please enter container name");
+                            required: true;
                             hint: root.name-bad ? @tr("Letters, digits, \"_\", \".\", \"-\" only") : "";
                             text: root.draft.name;
                             invalid: root.name-bad;
-                            edited => { root.set-field("name", self.text); }
+                            edited(value) => { root.set-field("name", value); }
                         }
 
                         DialogCheck {
@@ -485,53 +712,76 @@ export component DockerContainerDialog inherits Rectangle {
                             checked: root.draft.limit-resources;
                             toggled(v) => { root.set-flag("limit-resources", v); }
                         }
-                        if root.draft.limit-resources : VerticalLayout {
-                            spacing: Theme.sp-4;
-                            HorizontalLayout {
-                                spacing: Theme.sp-8;
-                                Text { text: @tr("CPU shares"); font-size: Theme.fs-sm; color: Theme.text-secondary; vertical-alignment: center; width: 90px * Theme.ui-scale; }
+                        VerticalLayout {
+                            spacing: Theme.sp-14;
+                            padding-left: 30px * Theme.ui-scale;
+
+                            VerticalLayout {
+                                spacing: 4px * Theme.ui-scale;
+                                HorizontalLayout {
+                                    spacing: 6px * Theme.ui-scale;
+                                    cross-axis-alignment: center;
+                                    Text {
+                                        text: @tr("CPU shares");
+                                        font-size: Theme.fs-sm;
+                                        color: Theme.text-secondary;
+                                        vertical-alignment: center;
+                                    }
+                                    Text {
+                                        text: root.draft.cpu-shares == 0 ? @tr("auto") : "" + root.draft.cpu-shares;
+                                        font-size: Theme.fs-sm;
+                                        font-weight: 600;
+                                        color: Theme.accent;
+                                        vertical-alignment: center;
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
                                 Slider {
                                     horizontal-stretch: 1;
                                     minimum: 0;
                                     maximum: 1024;
                                     value: root.draft.cpu-shares;
-                                    changed(v) => { root.set-field("cpu-shares", round(v)); }
-                                }
-                                Text {
-                                    text: root.draft.cpu-shares == 0 ? @tr("auto") : root.draft.cpu-shares;
-                                    font-size: Theme.fs-xs;
-                                    color: Theme.text-muted;
-                                    width: 44px * Theme.ui-scale;
-                                    horizontal-alignment: right;
-                                    vertical-alignment: center;
-                                }
-                            }
-                            HorizontalLayout {
-                                spacing: Theme.sp-8;
-                                Text { text: @tr("Memory"); font-size: Theme.fs-sm; color: Theme.text-secondary; vertical-alignment: center; width: 90px * Theme.ui-scale; }
-                                Rectangle {
-                                    horizontal-stretch: 1;
-                                    height: 28px * Theme.ui-scale;
-                                    border-radius: Theme.radius-sm;
-                                    border-width: 1px;
-                                    border-color: Theme.border-subtle;
-                                    background: Theme.bg-control-solid;
-                                    TextInput {
-                                        x: 8px * Theme.ui-scale;
-                                        width: parent.width - 16px * Theme.ui-scale;
-                                        height: parent.height;
-                                        text: root.draft.memory;
-                                        single-line: true;
-                                        color: Theme.text-primary;
-                                        font-size: Theme.fs-sm;
-                                        edited => { root.set-field("memory", self.text); }
+                                    changed(v) => {
+                                        root.set-field("cpu-shares", "" + round(v));
+                                        if (round(v) > 0 && !root.draft.limit-resources) {
+                                            root.set-flag("limit-resources", true);
+                                        }
                                     }
                                 }
                             }
-                            Text {
-                                text: @tr("Empty = no limit; e.g. 256m, 1g");
-                                font-size: Theme.fs-xs;
-                                color: Theme.text-muted;
+
+                            VerticalLayout {
+                                spacing: 4px * Theme.ui-scale;
+                                HorizontalLayout {
+                                    spacing: 6px * Theme.ui-scale;
+                                    cross-axis-alignment: center;
+                                    Text {
+                                        text: @tr("Memory limit");
+                                        font-size: Theme.fs-sm;
+                                        color: Theme.text-secondary;
+                                        vertical-alignment: center;
+                                    }
+                                    Text {
+                                        text: root.draft.memory == "" ? @tr("auto") : root.draft.memory;
+                                        font-size: Theme.fs-sm;
+                                        font-weight: 600;
+                                        color: Theme.accent;
+                                        vertical-alignment: center;
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                                Slider {
+                                    horizontal-stretch: 1;
+                                    minimum: 0;
+                                    maximum: 9;
+                                    value: root.mem-index(root.draft.memory) * 1.0;
+                                    changed(v) => {
+                                        root.set-field("memory", root.mem-value(round(v)));
+                                        if (round(v) > 0 && !root.draft.limit-resources) {
+                                            root.set-flag("limit-resources", true);
+                                        }
+                                    }
+                                }
                             }
                         }
 
@@ -544,96 +794,161 @@ export component DockerContainerDialog inherits Rectangle {
 
                     // ---------- 第 2 步 ----------
                     if root.step == 2 : VerticalLayout {
-                        spacing: Theme.sp-8;
+                        spacing: Theme.sp-14;
 
                         DraftSection {
-                            title: @tr("Ports");
+                            title: @tr("Port settings");
                             hint: root.draft.ports.length > 0 ? root.draft.ports.length + " " + @tr("mappings") : @tr("optional");
                             open: root.open-ports;
                             toggled => { root.open-ports = !root.open-ports; }
+
+                            Text {
+                                text: @tr("Map a host port to a container port. Leave the host port empty to assign one automatically.");
+                                font-size: Theme.fs-xs;
+                                color: Theme.text-muted;
+                                wrap: word-wrap;
+                            }
                             for p[i] in root.draft.ports : HorizontalLayout {
-                                spacing: Theme.sp-4;
-                                TextInput {
-                                    width: 90px * Theme.ui-scale;
-                                    height: 26px * Theme.ui-scale;
+                                spacing: 6px * Theme.ui-scale;
+                                cross-axis-alignment: center;
+                                RowInput {
+                                    width: 104px * Theme.ui-zoom;
                                     text: p.host;
-                                    single-line: true;
-                                    color: Theme.text-primary;
-                                    font-size: Theme.fs-sm;
-                                    edited => { root.cell-edit("ports", i, "host", self.text); }
+                                    placeholder: @tr("Host port");
+                                    edited(value) => { root.cell-edit("ports", i, "host", value); }
                                 }
                                 Text { text: ":"; color: Theme.text-muted; vertical-alignment: center; }
-                                TextInput {
-                                    width: 90px * Theme.ui-scale;
-                                    height: 26px * Theme.ui-scale;
+                                RowInput {
+                                    width: 104px * Theme.ui-zoom;
                                     text: p.container;
-                                    single-line: true;
-                                    color: Theme.text-primary;
-                                    font-size: Theme.fs-sm;
-                                    edited => { root.cell-edit("ports", i, "container", self.text); }
+                                    placeholder: @tr("Container port");
+                                    edited(value) => { root.cell-edit("ports", i, "container", value); }
                                 }
-                                TextInput {
-                                    width: 52px * Theme.ui-scale;
-                                    height: 26px * Theme.ui-scale;
+                                RowInput {
+                                    width: 70px * Theme.ui-zoom;
                                     text: p.proto;
-                                    single-line: true;
-                                    color: Theme.text-primary;
-                                    font-size: Theme.fs-sm;
-                                    edited => { root.cell-edit("ports", i, "proto", self.text); }
+                                    placeholder: @tr("Protocol");
+                                    edited(value) => { root.cell-edit("ports", i, "proto", value); }
                                 }
-                                RemoveLink { clicked => { root.list-remove("ports", i); } }
+                                RemoveIcon { clicked => { root.list-remove("ports", i); } }
                                 Rectangle { horizontal-stretch: 1; }
                             }
                             HorizontalLayout {
                                 spacing: Theme.sp-8;
-                                Text { text: @tr("Host port empty = random"); font-size: Theme.fs-xs; color: Theme.text-muted; vertical-alignment: center; horizontal-stretch: 1; }
-                                StateSurface {
-                                    width: 76px * Theme.ui-zoom; height: 26px * Theme.ui-zoom; radius: Theme.radius-sm; outlined: true;
+                                AddButton {
+                                    label: @tr("Add port");
                                     clicked => { root.list-add("ports"); }
-                                    Text { text: @tr("Add port"); font-size: Theme.fs-xs; color: Theme.text-primary; horizontal-alignment: center; vertical-alignment: center; }
                                 }
+                                Rectangle { horizontal-stretch: 1; }
                             }
                         }
 
                         DraftSection {
                             title: @tr("Network");
-                            hint: root.draft.network-mode;
+                            hint: root.draft.network-mode == "host" ? @tr("Host")
+                                : (root.draft.network-mode == "none" ? @tr("None") : @tr("Custom"));
                             open: root.open-network;
                             toggled => { root.open-network = !root.open-network; }
+
+                            Text { text: @tr("Select run mode"); font-size: Theme.fs-xs; color: Theme.text-muted; }
                             HorizontalLayout {
-                                spacing: Theme.sp-12;
+                                spacing: 22px * Theme.ui-scale;
                                 DialogRadio { label: @tr("Custom"); checked: root.draft.network-mode == "custom"; picked => { root.set-field("network-mode", "custom"); } }
                                 DialogRadio { label: @tr("Host"); checked: root.draft.network-mode == "host"; picked => { root.set-field("network-mode", "host"); } }
                                 DialogRadio { label: @tr("None"); checked: root.draft.network-mode == "none"; picked => { root.set-field("network-mode", "none"); } }
                             }
                             if root.draft.network-mode == "custom" : VerticalLayout {
-                                spacing: Theme.sp-4;
-                                Text { text: @tr("Networks"); font-size: Theme.fs-xs; color: Theme.text-muted; }
-                                for n in root.networks : DialogCheck {
-                                    label: n.name;
-                                    checked: n.selected;
-                                    toggled(v) => { root.toggle-item("network", n.name, v); }
-                                }
-                                HorizontalLayout {
-                                    spacing: Theme.sp-8;
-                                    Text { text: @tr("IPv4 (single network only)"); font-size: Theme.fs-xs; color: Theme.text-muted; vertical-alignment: center; }
-                                    Rectangle {
-                                        width: 120px * Theme.ui-scale;
+                                spacing: Theme.sp-8;
+                                Text { text: @tr("Select networks to attach"); font-size: Theme.fs-xs; color: Theme.text-muted; }
+
+                                FlexboxLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: 8px * Theme.ui-scale;
+                                    for n in root.networks : Rectangle {
+                                        width: 186px * Theme.ui-zoom;
                                         height: 26px * Theme.ui-scale;
-                                        border-radius: Theme.radius-sm;
-                                        border-width: 1px;
-                                        border-color: Theme.border-subtle;
-                                        background: Theme.bg-control-solid;
-                                        TextInput {
-                                            x: 6px * Theme.ui-scale;
-                                            width: parent.width - 12px * Theme.ui-scale;
+                                        background: transparent;
+                                        DialogCheck {
+                                            x: 0px;
+                                            y: 0px;
+                                            width: parent.width;
                                             height: parent.height;
-                                            text: root.draft.ipv4;
-                                            single-line: true;
-                                            color: Theme.text-primary;
-                                            font-size: Theme.fs-sm;
-                                            edited => { root.set-field("ipv4", self.text); }
+                                            label: n.name;
+                                            checked: n.selected;
+                                            toggled(v) => { root.toggle-item("network", n.name, v); }
                                         }
+                                    }
+                                }
+
+                                // 已选网络信息表（网络名称 / 子网 / 网关 / IPv4 / IPv6）。
+                                Rectangle {
+                                    border-radius: Theme.radius-sm;
+                                    border-width: 1px;
+                                    border-color: Theme.border-subtle;
+                                    background: Theme.bg-panel;
+                                    clip: true;
+                                    height: net-body.preferred-height + net-head.height;
+
+                                    VerticalLayout {
+                                        spacing: 0;
+                                        net-head := Rectangle {
+                                            height: 28px * Theme.ui-zoom;
+                                            background: Theme.bg-panel-alt;
+                                            HorizontalLayout {
+                                                x: 0px;
+                                                y: 0px;
+                                                width: parent.width;
+                                                height: parent.height;
+                                                padding-left: 12px * Theme.ui-scale;
+                                                padding-right: 12px * Theme.ui-scale;
+                                                spacing: 8px * Theme.ui-scale;
+                                                cross-axis-alignment: center;
+                                                TableHeadText { text: @tr("Network name"); width: 118px * Theme.ui-zoom; }
+                                                TableHeadText { text: @tr("Subnet"); horizontal-stretch: 1.4; }
+                                                TableHeadText { text: @tr("Gateway"); horizontal-stretch: 1.1; }
+                                                TableHeadText { text: "IPv4"; width: 62px * Theme.ui-zoom; }
+                                                TableHeadText { text: "IPv6"; width: 70px * Theme.ui-zoom; }
+                                            }
+                                        }
+                                        net-body := VerticalLayout {
+                                            spacing: 0;
+                                            for n in root.networks : Rectangle {
+                                                height: n.selected ? 30px * Theme.ui-zoom : 0px;
+                                                clip: true;
+                                                background: transparent;
+                                                if n.selected : Rectangle {
+                                                    height: parent.height;
+                                                    background: transparent;
+                                                    Rectangle { y: parent.height - 1px; width: parent.width; height: 1px; background: Theme.border-subtle; }
+                                                    HorizontalLayout {
+                                                        x: 0px;
+                                                        y: 0px;
+                                                        width: parent.width;
+                                                        height: parent.height;
+                                                        padding-left: 12px * Theme.ui-scale;
+                                                        padding-right: 12px * Theme.ui-scale;
+                                                        spacing: 8px * Theme.ui-scale;
+                                                        cross-axis-alignment: center;
+                                                        Text { text: n.name; font-size: Theme.fs-xs; color: Theme.text-primary; width: 118px * Theme.ui-zoom; vertical-alignment: center; overflow: elide; }
+                                                        Text { text: n.subnet != "" ? n.subnet : "—"; font-size: Theme.fs-xs; color: Theme.text-secondary; horizontal-stretch: 1.4; vertical-alignment: center; overflow: elide; }
+                                                        Text { text: n.gateway != "" ? n.gateway : "—"; font-size: Theme.fs-xs; color: Theme.text-secondary; horizontal-stretch: 1.1; vertical-alignment: center; overflow: elide; }
+                                                        Text { text: n.ipv4; font-size: Theme.fs-xs; color: Theme.text-secondary; width: 62px * Theme.ui-zoom; vertical-alignment: center; overflow: elide; }
+                                                        Text { text: n.ipv6; font-size: Theme.fs-xs; color: Theme.text-secondary; width: 70px * Theme.ui-zoom; vertical-alignment: center; overflow: elide; }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 8px * Theme.ui-scale;
+                                    Text { text: @tr("IPv4 (single network only)"); font-size: Theme.fs-xs; color: Theme.text-muted; vertical-alignment: center; }
+                                    RowInput {
+                                        width: 130px * Theme.ui-zoom;
+                                        text: root.draft.ipv4;
+                                        placeholder: @tr("Optional static IPv4");
+                                        edited(value) => { root.set-field("ipv4", value); }
                                     }
                                     Rectangle { horizontal-stretch: 1; }
                                 }
@@ -645,43 +960,44 @@ export component DockerContainerDialog inherits Rectangle {
                             hint: root.draft.volumes.length > 0 ? root.draft.volumes.length + " " + @tr("items") : @tr("optional");
                             open: root.open-volumes;
                             toggled => { root.open-volumes = !root.open-volumes; }
+
+                            Text {
+                                text: @tr("Map container storage to a host path or volume.");
+                                font-size: Theme.fs-xs;
+                                color: Theme.text-muted;
+                                wrap: word-wrap;
+                            }
                             for v[i] in root.draft.volumes : HorizontalLayout {
-                                spacing: Theme.sp-4;
-                                TextInput {
-                                    width: 130px * Theme.ui-scale;
-                                    height: 26px * Theme.ui-scale;
+                                spacing: 6px * Theme.ui-scale;
+                                cross-axis-alignment: center;
+                                RowInput {
+                                    width: 170px * Theme.ui-zoom;
                                     text: v.source;
-                                    single-line: true;
-                                    color: Theme.text-primary;
-                                    font-size: Theme.fs-sm;
-                                    edited => { root.cell-edit("volumes", i, "source", self.text); }
+                                    placeholder: @tr("Host path or volume");
+                                    edited(value) => { root.cell-edit("volumes", i, "source", value); }
                                 }
                                 Text { text: ":"; color: Theme.text-muted; vertical-alignment: center; }
-                                TextInput {
-                                    width: 110px * Theme.ui-scale;
-                                    height: 26px * Theme.ui-scale;
+                                RowInput {
+                                    width: 150px * Theme.ui-zoom;
                                     text: v.target;
-                                    single-line: true;
-                                    color: Theme.text-primary;
-                                    font-size: Theme.fs-sm;
-                                    edited => { root.cell-edit("volumes", i, "target", self.text); }
+                                    placeholder: @tr("Container path");
+                                    edited(value) => { root.cell-edit("volumes", i, "target", value); }
                                 }
                                 DialogCheck {
                                     label: @tr("read-only");
                                     checked: v.read-only;
                                     toggled(on) => { root.cell-edit("volumes", i, "read-only", on ? "1" : ""); }
                                 }
-                                RemoveLink { clicked => { root.list-remove("volumes", i); } }
+                                RemoveIcon { clicked => { root.list-remove("volumes", i); } }
                                 Rectangle { horizontal-stretch: 1; }
                             }
                             HorizontalLayout {
                                 spacing: Theme.sp-8;
-                                Text { text: @tr("Host path or volume name : container path"); font-size: Theme.fs-xs; color: Theme.text-muted; vertical-alignment: center; horizontal-stretch: 1; }
-                                StateSurface {
-                                    width: 76px * Theme.ui-zoom; height: 26px * Theme.ui-zoom; radius: Theme.radius-sm; outlined: true;
+                                AddButton {
+                                    label: @tr("Add volume");
                                     clicked => { root.list-add("volumes"); }
-                                    Text { text: @tr("Add volume"); font-size: Theme.fs-xs; color: Theme.text-primary; horizontal-alignment: center; vertical-alignment: center; }
                                 }
+                                Rectangle { horizontal-stretch: 1; }
                             }
                         }
 
@@ -690,58 +1006,97 @@ export component DockerContainerDialog inherits Rectangle {
                             hint: root.draft.env.length > 0 ? root.draft.env.length + " " + @tr("items") : @tr("optional");
                             open: root.open-env;
                             toggled => { root.open-env = !root.open-env; }
+
+                            Text {
+                                text: @tr("Add environment variables applied to the container.");
+                                font-size: Theme.fs-xs;
+                                color: Theme.text-muted;
+                            }
                             for e[i] in root.draft.env : HorizontalLayout {
-                                spacing: Theme.sp-4;
-                                TextInput {
-                                    width: 120px * Theme.ui-scale;
-                                    height: 26px * Theme.ui-scale;
+                                spacing: 6px * Theme.ui-scale;
+                                cross-axis-alignment: center;
+                                RowInput {
+                                    width: 200px * Theme.ui-zoom;
                                     text: e.key;
-                                    single-line: true;
-                                    color: Theme.text-primary;
-                                    font-size: Theme.fs-sm;
-                                    edited => { root.cell-edit("env", i, "key", self.text); }
+                                    placeholder: @tr("Variable name");
+                                    edited(value) => { root.cell-edit("env", i, "key", value); }
                                 }
-                                Text { text: "="; color: Theme.text-muted; vertical-alignment: center; }
-                                TextInput {
-                                    width: 150px * Theme.ui-scale;
-                                    height: 26px * Theme.ui-scale;
+                                RowInput {
+                                    horizontal-stretch: 1;
                                     text: e.value;
-                                    single-line: true;
-                                    color: Theme.text-primary;
-                                    font-size: Theme.fs-sm;
-                                    edited => { root.cell-edit("env", i, "value", self.text); }
+                                    placeholder: @tr("Value");
+                                    edited(value) => { root.cell-edit("env", i, "value", value); }
                                 }
-                                RemoveLink { clicked => { root.list-remove("env", i); } }
-                                Rectangle { horizontal-stretch: 1; }
+                                RemoveIcon { clicked => { root.list-remove("env", i); } }
                             }
                             HorizontalLayout {
                                 spacing: Theme.sp-8;
-                                Rectangle { horizontal-stretch: 1; }
-                                StateSurface {
-                                    width: 76px * Theme.ui-zoom; height: 26px * Theme.ui-zoom; radius: Theme.radius-sm; outlined: true;
+                                AddButton {
+                                    label: @tr("Add variable");
                                     clicked => { root.list-add("env"); }
-                                    Text { text: @tr("Add variable"); font-size: Theme.fs-xs; color: Theme.text-primary; horizontal-alignment: center; vertical-alignment: center; }
                                 }
+                                Rectangle { horizontal-stretch: 1; }
                             }
                         }
 
                         DraftSection {
                             title: @tr("Capabilities");
-                            hint: root.draft.cap-mode;
+                            hint: root.draft.cap-mode == "privileged" ? @tr("Privileged")
+                                : (root.draft.cap-mode == "custom" ? @tr("Custom") : @tr("Default"));
                             open: root.open-caps;
                             toggled => { root.open-caps = !root.open-caps; }
-                            HorizontalLayout {
-                                spacing: Theme.sp-12;
-                                DialogRadio { label: @tr("Default"); checked: root.draft.cap-mode == "default"; picked => { root.set-field("cap-mode", "default"); } }
-                                DialogRadio { label: @tr("Privileged"); checked: root.draft.cap-mode == "privileged"; picked => { root.set-field("cap-mode", "privileged"); } }
-                                DialogRadio { label: @tr("Custom"); checked: root.draft.cap-mode == "custom"; picked => { root.set-field("cap-mode", "custom"); } }
-                            }
-                            if root.draft.cap-mode == "custom" : VerticalLayout {
-                                spacing: Theme.sp-4;
-                                for c in root.caps : DialogCheck {
-                                    label: c.name;
-                                    checked: c.selected;
-                                    toggled(on) => { root.toggle-item("cap", c.name, on); }
+
+                            VerticalLayout {
+                                spacing: Theme.sp-8;
+                                HorizontalLayout {
+                                    spacing: 22px * Theme.ui-scale;
+                                    cross-axis-alignment: center;
+                                    DialogRadio { label: @tr("Default"); checked: root.draft.cap-mode == "default"; picked => { root.set-field("cap-mode", "default"); } }
+                                    DialogRadio { label: @tr("Run as privileged container"); checked: root.draft.cap-mode == "privileged"; picked => { root.set-field("cap-mode", "privileged"); } }
+                                    DialogRadio { label: @tr("Capabilities"); checked: root.draft.cap-mode == "custom"; picked => { root.set-field("cap-mode", "custom"); } }
+                                }
+                                if root.draft.cap-mode == "custom" : VerticalLayout {
+                                    spacing: Theme.sp-6;
+                                    Text {
+                                        text: @tr("Capabilities configure the privileges available to the container.");
+                                        font-size: Theme.fs-xs;
+                                        color: Theme.text-muted;
+                                        wrap: word-wrap;
+                                    }
+                                    Rectangle {
+                                        height: 156px * Theme.ui-zoom;
+                                        border-radius: Theme.radius-sm;
+                                        border-width: 1px;
+                                        border-color: Theme.border-subtle;
+                                        background: Theme.bg-panel;
+                                        clip: true;
+                                        ScrollView {
+                                            x: Theme.sp-10;
+                                            y: Theme.sp-10;
+                                            width: parent.width - 2 * Theme.sp-10;
+                                            height: parent.height - 2 * Theme.sp-10;
+                                            content-width: self.visible-width;
+                                            content-height: max(self.visible-height, cap-grid.preferred-height);
+                                            cap-grid := FlexboxLayout {
+                                                width: max(parent.visible-width, 1px);
+                                                spacing: 8px * Theme.ui-scale;
+                                                for c in root.caps : Rectangle {
+                                                    width: 186px * Theme.ui-zoom;
+                                                    height: 26px * Theme.ui-scale;
+                                                    background: transparent;
+                                                    DialogCheck {
+                                                        x: 0px;
+                                                        y: 0px;
+                                                        width: parent.width;
+                                                        height: parent.height;
+                                                        label: c.name;
+                                                        checked: c.selected;
+                                                        toggled(on) => { root.toggle-item("cap", c.name, on); }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -751,17 +1106,21 @@ export component DockerContainerDialog inherits Rectangle {
                             hint: root.draft.entrypoint != "" || root.draft.command != "" ? @tr("custom") : @tr("image default");
                             open: root.open-command;
                             toggled => { root.open-command = !root.open-command; }
-                            DraftInput {
+
+                            DraftField {
                                 label: @tr("Entrypoint (optional)");
                                 hint: @tr("e.g. /bin/sh");
                                 text: root.draft.entrypoint;
-                                edited => { root.set-field("entrypoint", self.text); }
+                                mono: true;
+                                edited(value) => { root.set-field("entrypoint", value); }
                             }
-                            DraftInput {
+                            DraftField {
                                 label: @tr("Arguments (optional)");
                                 hint: @tr("split on spaces");
                                 text: root.draft.command;
-                                edited => { root.set-field("command", self.text); }
+                                mono: true;
+                                taller: true;
+                                edited(value) => { root.set-field("command", value); }
                             }
                             Text {
                                 text: @tr("Arguments are split on spaces; quotes are not interpreted.");
@@ -773,85 +1132,372 @@ export component DockerContainerDialog inherits Rectangle {
 
                     // ---------- 第 3 步 ----------
                     if root.step == 3 : VerticalLayout {
-                        spacing: Theme.sp-10;
+                        spacing: Theme.sp-16;
 
-                        Text { text: @tr("Basic"); font-size: Theme.fs-sm; color: Theme.text-primary; font-weight: 600; }
-                        HorizontalLayout {
-                            spacing: Theme.sp-8;
-                            Text { text: root.draft.name; font-size: Theme.fs-sm; color: Theme.text-secondary; horizontal-stretch: 1; overflow: elide; }
-                            Text { text: root.draft.image; font-size: Theme.fs-sm; color: Theme.text-secondary; horizontal-stretch: 1; overflow: elide; }
-                            Text {
-                                text: root.draft.restart ? @tr("auto start") : @tr("no auto start");
-                                font-size: Theme.fs-xs;
-                                color: Theme.text-muted;
-                vertical-alignment: center;
+                        // 基本设置表
+                        Text { text: @tr("Basic"); font-size: Theme.fs-md; color: Theme.text-primary; font-weight: 600; }
+                        Rectangle {
+                            border-radius: Theme.radius-sm;
+                            border-width: 1px;
+                            border-color: Theme.border-subtle;
+                            background: Theme.bg-panel;
+                            clip: true;
+                            height: basic-table.preferred-height;
+
+                            basic-table := VerticalLayout {
+                                spacing: 0;
+                                Rectangle {
+                                    height: 30px * Theme.ui-zoom;
+                                    background: Theme.bg-panel-alt;
+                                    HorizontalLayout {
+                                        x: 0px;
+                                        y: 0px;
+                                        width: parent.width;
+                                        height: parent.height;
+                                        padding-left: 12px * Theme.ui-scale; padding-right: 12px * Theme.ui-scale; spacing: 8px * Theme.ui-scale;
+                                        cross-axis-alignment: center;
+                                        TableHeadText { text: @tr("Container name"); width: 104px * Theme.ui-zoom; }
+                                        TableHeadText { text: @tr("Image name"); width: 148px * Theme.ui-zoom; }
+                                        TableHeadText { text: @tr("CPU shares"); width: 78px * Theme.ui-zoom; }
+                                        TableHeadText { text: @tr("Memory limit"); width: 82px * Theme.ui-zoom; }
+                                        TableHeadText { text: @tr("Start automatically on boot"); horizontal-stretch: 1; }
+                                    }
+                                }
+                                Rectangle {
+                                    height: 34px * Theme.ui-zoom;
+                                    HorizontalLayout {
+                                        x: 0px;
+                                        y: 0px;
+                                        width: parent.width;
+                                        height: parent.height;
+                                        padding-left: 12px * Theme.ui-scale; padding-right: 12px * Theme.ui-scale; spacing: 8px * Theme.ui-scale;
+                                        cross-axis-alignment: center;
+                                        Text { text: root.draft.name; font-size: Theme.fs-xs; color: Theme.text-primary; width: 104px * Theme.ui-zoom; vertical-alignment: center; overflow: elide; }
+                                        Text { text: root.draft.image; font-size: Theme.fs-xs; color: Theme.text-primary; width: 148px * Theme.ui-zoom; vertical-alignment: center; overflow: elide; }
+                                        Text { text: root.draft.limit-resources && root.draft.cpu-shares != 0 ? "" + root.draft.cpu-shares : @tr("auto"); font-size: Theme.fs-xs; color: Theme.text-primary; width: 78px * Theme.ui-zoom; vertical-alignment: center; overflow: elide; }
+                                        Text { text: root.draft.limit-resources && root.draft.memory != "" ? root.draft.memory : @tr("auto"); font-size: Theme.fs-xs; color: Theme.text-primary; width: 82px * Theme.ui-zoom; vertical-alignment: center; overflow: elide; }
+                                        Text { text: root.draft.restart ? @tr("Yes") : @tr("No"); font-size: Theme.fs-xs; color: Theme.text-primary; horizontal-stretch: 1; vertical-alignment: center; }
+                                    }
+                                }
                             }
                         }
-                        Text {
-                            text: root.draft.limit-resources
-                                ? @tr("CPU shares") + ": " + (root.draft.cpu-shares == 0 ? @tr("auto") : root.draft.cpu-shares)
-                                    + " · " + @tr("Memory") + ": " + (root.draft.memory == "" ? @tr("auto") : root.draft.memory)
-                                : @tr("Resources: automatic");
-                            font-size: Theme.fs-xs;
-                            color: Theme.text-muted;
+
+                        // 端口表
+                        Text { text: @tr("Ports"); font-size: Theme.fs-md; color: Theme.text-primary; font-weight: 600; }
+                        Rectangle {
+                            border-radius: Theme.radius-sm;
+                            border-width: 1px;
+                            border-color: Theme.border-subtle;
+                            background: Theme.bg-panel;
+                            clip: true;
+                            height: ports-table.preferred-height;
+
+                            ports-table := VerticalLayout {
+                                spacing: 0;
+                                Rectangle {
+                                    height: 30px * Theme.ui-zoom;
+                                    background: Theme.bg-panel-alt;
+                                    HorizontalLayout {
+                                        x: 0px;
+                                        y: 0px;
+                                        width: parent.width;
+                                        height: parent.height;
+                                        padding-left: 12px * Theme.ui-scale; padding-right: 12px * Theme.ui-scale; spacing: 8px * Theme.ui-scale;
+                                        cross-axis-alignment: center;
+                                        TableHeadText { text: @tr("Host port"); horizontal-stretch: 1; }
+                                        TableHeadText { text: @tr("Container port"); horizontal-stretch: 1; }
+                                        TableHeadText { text: @tr("Protocol"); horizontal-stretch: 1; }
+                                    }
+                                }
+                                if root.draft.ports.length == 0 : Rectangle {
+                                    height: 34px * Theme.ui-zoom;
+                                    Text { x: 12px * Theme.ui-scale; y: 0px; height: parent.height; text: @tr("No data"); font-size: Theme.fs-xs; color: Theme.text-muted; vertical-alignment: center; }
+                                }
+                                for p in root.draft.ports : Rectangle {
+                                    height: 34px * Theme.ui-zoom;
+                                    Rectangle { y: parent.height - 1px; width: parent.width; height: 1px; background: Theme.border-subtle; }
+                                    HorizontalLayout {
+                                        x: 0px;
+                                        y: 0px;
+                                        width: parent.width;
+                                        height: parent.height;
+                                        padding-left: 12px * Theme.ui-scale; padding-right: 12px * Theme.ui-scale; spacing: 8px * Theme.ui-scale;
+                                        cross-axis-alignment: center;
+                                        Text { text: p.host != "" ? p.host : @tr("random"); font-size: Theme.fs-xs; color: Theme.text-primary; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; }
+                                        Text { text: p.container; font-size: Theme.fs-xs; color: Theme.text-primary; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; }
+                                        Text { text: p.proto; font-size: Theme.fs-xs; color: Theme.text-primary; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; }
+                                    }
+                                }
+                            }
                         }
 
-                        Rectangle { height: 1px; background: Theme.border-subtle; }
+                        // 网络表
+                        Text { text: @tr("Network"); font-size: Theme.fs-md; color: Theme.text-primary; font-weight: 600; }
+                        Rectangle {
+                            border-radius: Theme.radius-sm;
+                            border-width: 1px;
+                            border-color: Theme.border-subtle;
+                            background: Theme.bg-panel;
+                            clip: true;
+                            height: confirm-net.preferred-height;
 
-                        Text {
-                            text: @tr("Ports") + ": " + (root.draft.ports.length > 0 ? root.draft.ports.length + " " + @tr("mappings") : @tr("none"));
-                            font-size: Theme.fs-sm;
-                            color: Theme.text-primary;
-                        }
-                        for p in root.draft.ports : Text {
-                            text: (p.host == "" ? @tr("random") : p.host) + " → " + p.container + "/" + p.proto;
-                            font-size: Theme.fs-xs;
-                            color: Theme.text-secondary;
+                            confirm-net := VerticalLayout {
+                                spacing: 0;
+                                Rectangle {
+                                    height: 30px * Theme.ui-zoom;
+                                    background: Theme.bg-panel-alt;
+                                    HorizontalLayout {
+                                        x: 0px;
+                                        y: 0px;
+                                        width: parent.width;
+                                        height: parent.height;
+                                        padding-left: 12px * Theme.ui-scale; padding-right: 12px * Theme.ui-scale; spacing: 8px * Theme.ui-scale;
+                                        cross-axis-alignment: center;
+                                        TableHeadText { text: @tr("Network name"); width: 118px * Theme.ui-zoom; }
+                                        TableHeadText { text: @tr("Subnet"); horizontal-stretch: 1.4; }
+                                        TableHeadText { text: @tr("Gateway"); horizontal-stretch: 1.1; }
+                                        TableHeadText { text: "IPv4"; width: 62px * Theme.ui-zoom; }
+                                        TableHeadText { text: "IPv6"; width: 70px * Theme.ui-zoom; }
+                                    }
+                                }
+                                if root.draft.network-mode != "custom" : Rectangle {
+                                    height: 34px * Theme.ui-zoom;
+                                    Text {
+                                        x: 12px * Theme.ui-scale;
+                                        y: 0px;
+                                        height: parent.height;
+                                        text: root.draft.network-mode == "host" ? @tr("Host") : @tr("None");
+                                        font-size: Theme.fs-xs;
+                                        color: Theme.text-primary;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                for n in root.networks : Rectangle {
+                                    height: (n.selected && root.draft.network-mode == "custom") ? 32px * Theme.ui-zoom : 0px;
+                                    clip: true;
+                                    background: transparent;
+                                    if n.selected && root.draft.network-mode == "custom" : Rectangle {
+                                        height: parent.height;
+                                        background: transparent;
+                                        Rectangle { y: parent.height - 1px; width: parent.width; height: 1px; background: Theme.border-subtle; }
+                                        HorizontalLayout {
+                                            x: 0px;
+                                            y: 0px;
+                                            width: parent.width;
+                                            height: parent.height;
+                                            padding-left: 12px * Theme.ui-scale; padding-right: 12px * Theme.ui-scale; spacing: 8px * Theme.ui-scale;
+                                            cross-axis-alignment: center;
+                                            Text { text: n.name; font-size: Theme.fs-xs; color: Theme.text-primary; width: 118px * Theme.ui-zoom; vertical-alignment: center; overflow: elide; }
+                                            Text { text: n.subnet != "" ? n.subnet : "—"; font-size: Theme.fs-xs; color: Theme.text-secondary; horizontal-stretch: 1.4; vertical-alignment: center; overflow: elide; }
+                                            Text { text: n.gateway != "" ? n.gateway : "—"; font-size: Theme.fs-xs; color: Theme.text-secondary; horizontal-stretch: 1.1; vertical-alignment: center; overflow: elide; }
+                                            Text { text: n.ipv4; font-size: Theme.fs-xs; color: Theme.text-secondary; width: 62px * Theme.ui-zoom; vertical-alignment: center; overflow: elide; }
+                                            Text { text: n.ipv6; font-size: Theme.fs-xs; color: Theme.text-secondary; width: 70px * Theme.ui-zoom; vertical-alignment: center; overflow: elide; }
+                                        }
+                                    }
+                                }
+                            }
                         }
 
-                        Text {
-                            text: @tr("Network") + ": " + root.draft.network-mode
-                                + (root.draft.ipv4 != "" ? " · " + root.draft.ipv4 : "");
-                            font-size: Theme.fs-sm;
-                            color: Theme.text-primary;
+                        // 存储表
+                        Text { text: @tr("Storage"); font-size: Theme.fs-md; color: Theme.text-primary; font-weight: 600; }
+                        Rectangle {
+                            border-radius: Theme.radius-sm;
+                            border-width: 1px;
+                            border-color: Theme.border-subtle;
+                            background: Theme.bg-panel;
+                            clip: true;
+                            height: volumes-table.preferred-height;
+
+                            volumes-table := VerticalLayout {
+                                spacing: 0;
+                                Rectangle {
+                                    height: 30px * Theme.ui-zoom;
+                                    background: Theme.bg-panel-alt;
+                                    HorizontalLayout {
+                                        x: 0px;
+                                        y: 0px;
+                                        width: parent.width;
+                                        height: parent.height;
+                                        padding-left: 12px * Theme.ui-scale; padding-right: 12px * Theme.ui-scale; spacing: 8px * Theme.ui-scale;
+                                        cross-axis-alignment: center;
+                                        TableHeadText { text: @tr("Host path or volume"); horizontal-stretch: 1; }
+                                        TableHeadText { text: @tr("Container path"); horizontal-stretch: 1; }
+                                        TableHeadText { text: @tr("Permission"); width: 90px * Theme.ui-zoom; }
+                                    }
+                                }
+                                if root.draft.volumes.length == 0 : Rectangle {
+                                    height: 34px * Theme.ui-zoom;
+                                    Text { x: 12px * Theme.ui-scale; y: 0px; height: parent.height; text: @tr("No data"); font-size: Theme.fs-xs; color: Theme.text-muted; vertical-alignment: center; }
+                                }
+                                for v in root.draft.volumes : Rectangle {
+                                    height: 34px * Theme.ui-zoom;
+                                    Rectangle { y: parent.height - 1px; width: parent.width; height: 1px; background: Theme.border-subtle; }
+                                    HorizontalLayout {
+                                        x: 0px;
+                                        y: 0px;
+                                        width: parent.width;
+                                        height: parent.height;
+                                        padding-left: 12px * Theme.ui-scale; padding-right: 12px * Theme.ui-scale; spacing: 8px * Theme.ui-scale;
+                                        cross-axis-alignment: center;
+                                        Text { text: v.source; font-size: Theme.fs-xs; color: Theme.text-primary; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; }
+                                        Text { text: v.target; font-size: Theme.fs-xs; color: Theme.text-primary; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; }
+                                        Text { text: v.read-only ? @tr("Read only") : @tr("Read-write"); font-size: Theme.fs-xs; color: Theme.text-secondary; width: 90px * Theme.ui-zoom; vertical-alignment: center; overflow: elide; }
+                                    }
+                                }
+                            }
                         }
 
-                        Text {
-                            text: @tr("Volumes") + ": " + (root.draft.volumes.length > 0 ? root.draft.volumes.length + " " + @tr("items") : @tr("none"));
-                            font-size: Theme.fs-sm;
-                            color: Theme.text-primary;
-                        }
-                        for v in root.draft.volumes : Text {
-                            text: v.source + ":" + v.target + (v.read-only ? " (ro)" : "");
-                            font-size: Theme.fs-xs;
-                            color: Theme.text-secondary;
+                        // 功能表
+                        Text { text: @tr("Capabilities"); font-size: Theme.fs-md; color: Theme.text-primary; font-weight: 600; }
+                        Rectangle {
+                            border-radius: Theme.radius-sm;
+                            border-width: 1px;
+                            border-color: Theme.border-subtle;
+                            background: Theme.bg-panel;
+                            clip: true;
+                            height: caps-table.preferred-height;
+
+                            caps-table := VerticalLayout {
+                                spacing: 0;
+                                Rectangle {
+                                    height: 30px * Theme.ui-zoom;
+                                    background: Theme.bg-panel-alt;
+                                    HorizontalLayout {
+                                        x: 0px;
+                                        y: 0px;
+                                        width: parent.width;
+                                        height: parent.height;
+                                        padding-left: 12px * Theme.ui-scale; padding-right: 12px * Theme.ui-scale; spacing: 8px * Theme.ui-scale;
+                                        cross-axis-alignment: center;
+                                        TableHeadText { text: @tr("Privileged"); horizontal-stretch: 1; }
+                                        TableHeadText { text: @tr("Added capabilities"); horizontal-stretch: 2; }
+                                    }
+                                }
+                                Rectangle {
+                                    height: 34px * Theme.ui-zoom;
+                                    HorizontalLayout {
+                                        x: 0px;
+                                        y: 0px;
+                                        width: parent.width;
+                                        height: parent.height;
+                                        padding-left: 12px * Theme.ui-scale; padding-right: 12px * Theme.ui-scale; spacing: 8px * Theme.ui-scale;
+                                        cross-axis-alignment: center;
+                                        Text { text: root.draft.cap-mode == "privileged" ? @tr("Yes") : @tr("No"); font-size: Theme.fs-xs; color: Theme.text-primary; horizontal-stretch: 1; vertical-alignment: center; }
+                                        Text { text: root.draft.cap-mode == "custom" ? @tr("Custom") : (root.draft.cap-mode == "privileged" ? @tr("All") : @tr("Default")); font-size: Theme.fs-xs; color: Theme.text-primary; horizontal-stretch: 2; vertical-alignment: center; overflow: elide; }
+                                    }
+                                }
+                                if root.draft.cap-mode == "custom" : Rectangle {
+                                    height: caps-chips.preferred-height + 2 * Theme.sp-8;
+                                    background: transparent;
+                                    caps-chips := VerticalLayout {
+                                        x: 12px * Theme.ui-scale;
+                                        y: Theme.sp-8;
+                                        width: max(1px, parent.width - 24px * Theme.ui-scale);
+                                        spacing: 0;
+                                        alignment: start;
+                                        for c in root.caps : Rectangle {
+                                            height: c.selected ? 28px * Theme.ui-scale : 0px;
+                                            background: transparent;
+                                            clip: true;
+                                            if c.selected : Rectangle {
+                                                x: 0px;
+                                                y: 2px * Theme.ui-scale;
+                                                width: min(parent.width, chip-text.preferred-width + 24px * Theme.ui-scale);
+                                                height: 24px * Theme.ui-scale;
+                                                border-radius: 12px * Theme.ui-scale;
+                                                background: Theme.accent-tint;
+                                                chip-text := Text {
+                                                    x: 12px * Theme.ui-scale;
+                                                    width: max(1px, parent.width - 24px * Theme.ui-scale);
+                                                    height: parent.height;
+                                                    text: c.name;
+                                                    font-size: 11px * Theme.ui-scale;
+                                                    color: Theme.accent;
+                                                    horizontal-alignment: center;
+                                                    vertical-alignment: center;
+                                                    overflow: elide;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            // 自定义功能标签行高度用内置布局自动撑高时，外层固定高度可能不足；
+                            // 这里保持一个最小可滚动观感即可。
                         }
 
-                        Text {
-                            text: @tr("Environment") + ": " + (root.draft.env.length > 0 ? root.draft.env.length + " " + @tr("items") : @tr("none"));
-                            font-size: Theme.fs-sm;
-                            color: Theme.text-primary;
-                        }
-                        for e in root.draft.env : Text {
-                            text: e.key + "=" + e.value;
-                            font-size: Theme.fs-xs;
-                            color: Theme.text-secondary;
+                        // 环境变量表
+                        Text { text: @tr("Environment variables"); font-size: Theme.fs-md; color: Theme.text-primary; font-weight: 600; }
+                        Rectangle {
+                            border-radius: Theme.radius-sm;
+                            border-width: 1px;
+                            border-color: Theme.border-subtle;
+                            background: Theme.bg-panel;
+                            clip: true;
+                            height: env-table.preferred-height;
+
+                            env-table := VerticalLayout {
+                                spacing: 0;
+                                Rectangle {
+                                    height: 30px * Theme.ui-zoom;
+                                    background: Theme.bg-panel-alt;
+                                    HorizontalLayout {
+                                        x: 0px;
+                                        y: 0px;
+                                        width: parent.width;
+                                        height: parent.height;
+                                        padding-left: 12px * Theme.ui-scale; padding-right: 12px * Theme.ui-scale; spacing: 8px * Theme.ui-scale;
+                                        cross-axis-alignment: center;
+                                        TableHeadText { text: @tr("Variable name"); width: 160px * Theme.ui-zoom; }
+                                        TableHeadText { text: @tr("Value"); horizontal-stretch: 1; }
+                                    }
+                                }
+                                if root.draft.env.length == 0 : Rectangle {
+                                    height: 34px * Theme.ui-zoom;
+                                    Text { x: 12px * Theme.ui-scale; y: 0px; height: parent.height; text: @tr("No data"); font-size: Theme.fs-xs; color: Theme.text-muted; vertical-alignment: center; }
+                                }
+                                for e in root.draft.env : Rectangle {
+                                    height: 34px * Theme.ui-zoom;
+                                    Rectangle { y: parent.height - 1px; width: parent.width; height: 1px; background: Theme.border-subtle; }
+                                    HorizontalLayout {
+                                        x: 0px;
+                                        y: 0px;
+                                        width: parent.width;
+                                        height: parent.height;
+                                        padding-left: 12px * Theme.ui-scale; padding-right: 12px * Theme.ui-scale; spacing: 8px * Theme.ui-scale;
+                                        cross-axis-alignment: center;
+                                        Text { text: e.key; font-size: Theme.fs-xs; color: Theme.text-primary; width: 160px * Theme.ui-zoom; vertical-alignment: center; overflow: elide; }
+                                        Text { text: e.value; font-size: Theme.fs-xs; color: Theme.text-primary; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; }
+                                    }
+                                }
+                            }
                         }
 
-                        Text {
-                            text: @tr("Capabilities") + ": " + root.draft.cap-mode;
-                            font-size: Theme.fs-sm;
-                            color: Theme.text-primary;
+                        // 启动命令
+                        Text { text: @tr("Command"); font-size: Theme.fs-md; color: Theme.text-primary; font-weight: 600; }
+                        Rectangle {
+                            border-radius: Theme.radius-sm;
+                            border-width: 1px;
+                            border-color: Theme.border-subtle;
+                            background: Theme.bg-panel;
+                            height: 42px * Theme.ui-zoom;
+                            HorizontalLayout {
+                                padding-left: 10px * Theme.ui-scale; padding-right: 10px * Theme.ui-scale;
+                                cross-axis-alignment: center;
+                                Text {
+                                    text: root.draft.entrypoint != "" && root.draft.command != ""
+                                        ? root.draft.entrypoint + " " + root.draft.command
+                                        : (root.draft.entrypoint != "" ? root.draft.entrypoint
+                                            : (root.draft.command != "" ? root.draft.command : @tr("Image default")));
+                                    font-size: Theme.fs-xs;
+                                    font-family: Theme.term-font-family;
+                                    color: root.draft.entrypoint != "" || root.draft.command != "" ? Theme.text-primary : Theme.text-muted;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                    horizontal-stretch: 1;
+                                }
+                            }
                         }
-
-                        if root.draft.entrypoint != "" || root.draft.command != "" : Text {
-                            text: @tr("Command") + ": " + root.draft.entrypoint + " " + root.draft.command;
-                            font-size: Theme.fs-xs;
-                            color: Theme.text-secondary;
-                            overflow: elide;
-                        }
-
-                        Rectangle { height: 1px; background: Theme.border-subtle; }
 
                         DialogCheck {
                             label: @tr("Start after creation");
@@ -880,28 +1526,224 @@ export component DockerContainerDialog inherits Rectangle {
         HorizontalLayout {
             spacing: Theme.sp-8;
             if root.step > 1 : StateSurface {
-                width: 76px * Theme.ui-zoom; height: 30px * Theme.ui-zoom; radius: Theme.radius-sm; outlined: true;
-                clicked => { root.step -= 1; }
-                Text { text: @tr("Back"); font-size: Theme.fs-sm; color: Theme.text-secondary; horizontal-alignment: center; vertical-alignment: center; }
-            }
-            Rectangle { horizontal-stretch: 1; }
-            GhostButton { text: @tr("Cancel"); clicked => { root.dismiss(); } }
-            if root.step < 3 : StateSurface {
-                width: 88px * Theme.ui-zoom; height: 30px * Theme.ui-zoom; radius: Theme.radius-sm;
-                interactive: root.can-next;
-                clicked => { if (root.can-next) { root.step += 1; } }
-                Text { text: @tr("Next"); font-size: Theme.fs-md; color: Theme.text-primary; horizontal-alignment: center; vertical-alignment: center; }
-            }
-            if root.step == 3 : StateSurface {
-                width: 104px * Theme.ui-zoom; height: 30px * Theme.ui-zoom; radius: Theme.radius-sm;
-                interactive: root.can-create;
-                clicked => { if (root.can-create) { root.submit(); } }
+                width: 92px * Theme.ui-zoom; height: 38px * Theme.ui-zoom; radius: Theme.radius-md; outlined: true; base: Theme.bg-panel-solid;
+                interactive: !root.creating;
+                opacity: root.creating ? 0.5 : 1;
+                clicked => { if (!root.creating) { root.step -= 1; } }
                 Text {
-                    text: root.creating ? @tr("Creating…") : @tr("Create");
+                    x: 0px; y: 0px;
+                    width: parent.width; height: parent.height;
+                    text: @tr("Back");
                     font-size: Theme.fs-md;
                     color: Theme.text-primary;
                     horizontal-alignment: center;
                     vertical-alignment: center;
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            StateSurface {
+                width: 92px * Theme.ui-zoom; height: 38px * Theme.ui-zoom; radius: Theme.radius-md; outlined: true; base: Theme.bg-panel-solid;
+                interactive: !root.creating;
+                opacity: root.creating ? 0.5 : 1;
+                clicked => { if (!root.creating) { root.dismiss(); } }
+                Text {
+                    x: 0px; y: 0px;
+                    width: parent.width; height: parent.height;
+                    text: @tr("Cancel");
+                    font-size: Theme.fs-md;
+                    color: Theme.text-primary;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+            if root.step < 3 : Rectangle {
+                width: 104px * Theme.ui-zoom; height: 38px * Theme.ui-zoom; border-radius: Theme.radius-md;
+                background: next-hit.has-hover && root.can-next ? Theme.accent-hover : Theme.accent;
+                opacity: root.can-next ? 1 : 0.45;
+                next-hit := TouchArea {
+                    enabled: root.can-next;
+                    mouse-cursor: pointer;
+                    clicked => { if (root.can-next) { root.step += 1; } }
+                }
+                Text {
+                    x: 0px; y: 0px;
+                    width: parent.width; height: parent.height;
+                    text: @tr("Next");
+                    font-size: Theme.fs-md;
+                    font-weight: 600;
+                    color: #ffffff;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+            if root.step == 3 : Rectangle {
+                width: 132px * Theme.ui-zoom; height: 38px * Theme.ui-zoom; border-radius: Theme.radius-md;
+                background: create-hit.has-hover && root.can-create ? Theme.accent-hover : Theme.accent;
+                opacity: root.can-create ? 1 : 0.45;
+                create-hit := TouchArea {
+                    enabled: root.can-create;
+                    mouse-cursor: pointer;
+                    clicked => { if (root.can-create) { root.submit(); } }
+                }
+                Text {
+                    x: 0px; y: 0px;
+                    width: parent.width; height: parent.height;
+                    text: root.creating ? @tr("Creating…") : @tr("Create container");
+                    font-size: Theme.fs-md;
+                    font-weight: 600;
+                    color: #ffffff;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+
+    // --- 本地镜像下拉浮层：锚定在镜像输入框正下方，不被内容 ScrollView 裁剪 ----
+    if root.open && root.step == 1 && root.image-list-open : Rectangle {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        background: transparent;
+
+        TouchArea {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            clicked => {
+                root.image-list-open = false;
+                root.blur-image();
+            }
+        }
+
+        Rectangle {
+            x: clamp(
+                root.image-anchor-x,
+                0px,
+                max(0px, root.width - self.width));
+            y: min(
+                root.image-anchor-y + root.image-anchor-h + 4px * Theme.ui-scale,
+                max(0px, root.height - self.height - 8px * Theme.ui-scale));
+            width: max(160px * Theme.ui-zoom, root.image-anchor-w);
+            height: root.image-panel-h;
+            background: Theme.bg-panel-solid;
+            border-radius: Theme.radius-md;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            drop-shadow-blur: Theme.shadow-popup-blur;
+            drop-shadow-color: Theme.shadow-popup-color;
+            clip: true;
+
+            Rectangle {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: 34px * Theme.ui-scale;
+                background: Theme.bg-panel-alt;
+                HorizontalLayout {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    height: parent.height;
+                    padding-left: 12px * Theme.ui-scale;
+                    padding-right: 12px * Theme.ui-scale;
+                    spacing: 8px * Theme.ui-scale;
+                    cross-axis-alignment: center;
+                    IconText {
+                        text: "\u{E3F4}";
+                        width: 16px * Theme.ui-scale;
+                        height: 16px * Theme.ui-scale;
+                        font-size: 14px * Theme.ui-zoom;
+                        color: Theme.text-secondary;
+                        centered: true;
+                    }
+                    Text {
+                        text: @tr("Local images") + " (" + root.images.length + ")";
+                        font-size: Theme.fs-xs;
+                        font-weight: 600;
+                        color: Theme.text-secondary;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                    }
+                }
+            }
+
+            if root.images.length == 0 : Text {
+                x: 0px;
+                y: 34px * Theme.ui-scale;
+                width: parent.width;
+                height: 52px * Theme.ui-scale;
+                text: @tr("No local images");
+                font-size: Theme.fs-xs;
+                color: Theme.text-muted;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+
+            if root.images.length > 0 : ScrollView {
+                x: Theme.sp-6;
+                y: 34px * Theme.ui-scale;
+                width: parent.width - 2 * Theme.sp-6;
+                height: parent.height - 34px * Theme.ui-scale - Theme.sp-4;
+                content-width: self.visible-width;
+                content-height: max(self.visible-height, drop-list.preferred-height);
+
+                drop-list := VerticalLayout {
+                    x: 0px;
+                    y: 0px;
+                    width: max(parent.visible-width, 1px);
+                    height: max(self.preferred-height, parent.visible-height);
+                    spacing: 2px * Theme.ui-scale;
+                    alignment: start;
+
+                    for name in root.images : Rectangle {
+                        width: 100%;
+                        height: 34px * Theme.ui-scale;
+                        border-radius: Theme.radius-sm;
+                        clip: true;
+                        background: name == root.draft.image ? Theme.state-selected
+                            : (row-hit.has-hover ? Theme.state-hover : transparent);
+
+                        HorizontalLayout {
+                            x: 0px;
+                            y: 0px;
+                            width: parent.width;
+                            height: parent.height;
+                            padding-left: 12px * Theme.ui-scale;
+                            padding-right: 10px * Theme.ui-scale;
+                            spacing: 8px * Theme.ui-scale;
+                            cross-axis-alignment: center;
+
+                            Text {
+                                text: name;
+                                font-size: Theme.fs-xs;
+                                font-family: Theme.term-font-family;
+                                color: Theme.text-primary;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                            }
+                            if name == root.draft.image : IconText {
+                                width: 18px * Theme.ui-scale;
+                                height: 18px * Theme.ui-scale;
+                                text: "\u{E5CA}";
+                                font-size: 15px * Theme.ui-zoom;
+                                color: Theme.accent;
+                                centered: true;
+                            }
+                        }
+                        row-hit := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.image-list-open = false;
+                                root.blur-image();
+                                root.set-field("image", name);
+                            }
+                        }
+                    }
                 }
             }
         }

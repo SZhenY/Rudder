@@ -1,12 +1,10 @@
-//! Docker「容器」页：两行式列表（名称 + 项目/镜像 + 状态；短 ID + 资源指标）。
+//! Docker「容器」页：参考设计风格的独立圆角卡片列表。
 //!
-//! 与参考设计一致：不再使用 5 列表头，每行两行信息、右侧只留「端口胶囊 + 电源 + ···」，
-//! 其余操作收进菜单。卡片外壳、底部统计条与其余四页相同。
+//! 每张卡片：状态点图标 + 名称 + 项目/镜像、内存、CPU、上下行速率；右侧只保留
+//! 「端口映射链接（悬停显示映射）+ 电源 + ···」三个紧凑动作，其余操作收进菜单。
 //!
 //! 行内菜单必须用顶层 `PopupWindow`：`ListView` 会裁剪行内子元素。
-//!
-//! 资源指标来自 `docker stats --no-stream`（Rust 侧 8s 节流），停止的容器没有指标，
-//! 第二行改为显示 `docker ps` 的状态原文。
+//! 资源指标来自 `docker stats --no-stream`（Rust 侧 8s 节流），停止的容器没有指标。
 
 import { Theme, AnimationSettings } from "../theme.slint";
 import { ListView } from "std-widgets.slint";
@@ -15,16 +13,17 @@ import { StateSurface } from "../components/interactive.slint";
 import { DockerContainer } from "types.slint";
 import { ActionIcon, DockerTip } from "common.slint";
 import { DockerPageHead } from "page_head.slint";
-import { DockerListCard, DockerListFooter } from "list_card.slint";
+import { DockerListFooter } from "list_card.slint";
 import { DockerIconTile } from "list_parts.slint";
 
-/// 行「···」菜单的一行。
+/// 行「···」菜单的一行：图标 + 文案。
 component ContainerMenuItem inherits Rectangle {
+    in property <string> icon;
     in property <string> label;
     in property <bool> danger: false;
     callback clicked();
 
-    height: 26px * Theme.ui-scale;
+    height: 32px * Theme.ui-scale;
     border-radius: Theme.radius-sm;
     background: ta.has-hover ? Theme.state-hover : transparent;
     animate background {
@@ -38,15 +37,26 @@ component ContainerMenuItem inherits Rectangle {
         clicked => { root.clicked(); }
     }
 
-    Text {
-        x: 10px * Theme.ui-scale;
-        width: max(1px, parent.width - 20px * Theme.ui-scale);
-        height: parent.height;
-        text: root.label;
-        overflow: elide;
-        color: root.danger ? Theme.danger : Theme.text-primary;
-        font-size: Theme.fs-sm;
-        vertical-alignment: center;
+    HorizontalLayout {
+        padding-left: 10px * Theme.ui-scale;
+        padding-right: 10px * Theme.ui-scale;
+        spacing: 10px * Theme.ui-scale;
+        cross-axis-alignment: center;
+
+        IconText {
+            text: root.icon;
+            font-size: 16px * Theme.ui-zoom;
+            color: root.danger ? Theme.danger : Theme.text-secondary;
+            vertical-alignment: center;
+        }
+        Text {
+            text: root.label;
+            overflow: elide;
+            horizontal-stretch: 1;
+            color: root.danger ? Theme.danger : Theme.text-primary;
+            font-size: Theme.fs-sm;
+            vertical-alignment: center;
+        }
     }
 }
 
@@ -63,7 +73,7 @@ export component DockerContainersPage inherits Rectangle {
 
     callback refresh-now();
     callback filter-changed(string);
-    /// 页头「新建容器」：打开创建向导。
+    /// 页头「+ 添加容器」：打开创建向导。
     callback add-container();
     /// 页头下拉「导入容器配置」：读本机 JSON 后预填向导。
     callback import-config();
@@ -80,7 +90,7 @@ export component DockerContainersPage inherits Rectangle {
     callback copy-id(string);
     /// 双击容器名：复制名称。
     callback copy-name(string);
-    /// 点击端口胶囊：打开端口映射窗口。
+    /// 点击端口映射链接：打开端口映射窗口。
     callback open-ports(string);
     /// 删除先上抛给外壳（确认框是整页模态，挂在外壳层）。
     callback request-remove(string);
@@ -89,7 +99,9 @@ export component DockerContainersPage inherits Rectangle {
     private property <string> menu-id;
     private property <length> menu-x;
     private property <length> menu-y;
-    private property <length> menu-w: 132px * Theme.ui-scale;
+    private property <length> menu-w: 176px * Theme.ui-scale;
+    private property <length> menu-item-h: 32px * Theme.ui-scale;
+    private property <length> menu-h: 7 * root.menu-item-h + 9px * Theme.ui-scale + Theme.sp-8 + 2px;
 
     background: transparent;
 
@@ -113,17 +125,6 @@ export component DockerContainersPage inherits Rectangle {
         return Theme.text-muted;
     }
 
-    /// 状态文案：running / exited 这类 key 翻译成人话。
-    pure function state-label(state: string) -> string {
-        if (state == "running") { return @tr("Running"); }
-        if (state == "exited") { return @tr("Stopped"); }
-        if (state == "paused") { return @tr("Paused"); }
-        if (state == "restarting") { return @tr("Restarting"); }
-        if (state == "created") { return @tr("Created"); }
-        if (state == "dead") { return @tr("Dead"); }
-        return state;
-    }
-
     /// 点击页面空白处清除选中并让搜索框失焦（同时挡住下面的分屏手柄）。
     TouchArea {
         clicked => {
@@ -137,7 +138,7 @@ export component DockerContainersPage inherits Rectangle {
         padding-right: Theme.sp-20;
         padding-top: Theme.sp-16;
         padding-bottom: Theme.sp-12;
-        spacing: Theme.sp-10;
+        spacing: Theme.sp-12;
 
         // --- 页头（与其余四页同款：标题 + 搜索 + 刷新 + 主操作）---------
         DockerPageHead {
@@ -152,8 +153,6 @@ export component DockerContainersPage inherits Rectangle {
             refresh() => { root.refresh-now(); }
             action() => { root.blur-search(); add-menu.show(); }
         }
-
-        Rectangle { height: 1px; background: Theme.border-subtle; }
 
         // 断线但有缓存：顶部警告条 + 列表继续显示（数据可能过期）。
         if root.containers.length > 0 && root.page-status == "disconnected" : Rectangle {
@@ -172,9 +171,12 @@ export component DockerContainersPage inherits Rectangle {
             }
         }
 
-        // --- 卡片：两行式列表（或状态提示）------------------------------
-        DockerListCard {
-            framed: root.containers.length > 0;
+        // --- 独立圆角卡片列表（或状态提示）------------------------------
+        Rectangle {
+            vertical-stretch: 1;
+            min-height: 0px;
+            background: transparent;
+            clip: true;
 
             if root.containers.length > 0 : ListView {
                 x: 0px;
@@ -182,233 +184,240 @@ export component DockerContainersPage inherits Rectangle {
                 width: parent.width;
                 height: parent.height;
                 for c in root.containers : Rectangle {
-                    // ListView 的隐式布局会把未指定宽度的行居中；显式 100% 让它铺满整行。
+                    // 每张卡片自带外边距，形成参考设计的独立圆角卡片间距。
                     width: 100%;
-                    height: Theme.row-h-card;
-                    background: c.id == root.selected-id ? Theme.state-selected
-                        : (row-ta.has-hover ? Theme.state-hover : transparent);
-                    animate background { duration: AnimationSettings.enter-state(); }
-                    opacity: root.pending-id == c.id ? 0.55 : 1;
-                    row-ta := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => {
-                            root.selected-id = c.id;
-                            root.blur-search();
-                        }
-                    }
+                    height: 78px * Theme.ui-zoom;
+                    background: transparent;
 
-                    HorizontalLayout {
+                    card := Rectangle {
+                        x: 0px;
+                        y: 4px * Theme.ui-zoom;
                         width: parent.width;
-                        height: parent.height;
-                        padding-left: Theme.sp-16;
-                        padding-right: Theme.sp-12;
-                        spacing: Theme.sp-12;
-                        cross-axis-alignment: center;
-
-                        DockerIconTile {
-                            glyph: "\u{E30C}";
-                            show-badge: true;
-                            badge: root.state-color(c.state);
+                        height: parent.height - 8px * Theme.ui-zoom;
+                        border-radius: Theme.radius-lg;
+                        border-width: 1px;
+                        border-color: c.id == root.selected-id ? Theme.state-selected-border
+                            : (row-ta.has-hover ? Theme.border-strong : Theme.border-subtle);
+                        background: c.id == root.selected-id ? Theme.state-selected
+                            : (row-ta.has-hover ? Theme.state-hover : Theme.bg-elevated);
+                        clip: true;
+                        opacity: root.pending-id == c.id ? 0.55 : 1;
+                        animate background {
+                            duration: row-ta.has-hover ? AnimationSettings.enter-state() : AnimationSettings.exit-state();
+                            easing: row-ta.has-hover ? AnimationSettings.e-enter() : AnimationSettings.e-exit();
+                            enabled: AnimationSettings.enabled;
+                        }
+                        animate border-color {
+                            duration: AnimationSettings.short2();
+                            easing: AnimationSettings.e-standard-decelerate();
+                            enabled: AnimationSettings.enabled;
                         }
 
-                        // 两行：名称 + 项目/镜像 + 状态；短 ID + 资源指标。
-                        VerticalLayout {
-                            horizontal-stretch: 1;
-                            spacing: 2px * Theme.ui-zoom;
-                            alignment: center;
-
-                            HorizontalLayout {
-                                spacing: Theme.sp-8;
-
-                                // 名称：双击复制名称。TouchArea 必须**包住** Text ——
-                                // 并列写会让布局占两份宽度，名称后面多出一段空白。
-                                name-ta := TouchArea {
-                                    width: name-text.preferred-width;
-                                    mouse-cursor: pointer;
-                                    double-clicked => { root.copy-name(c.name); }
-
-                                    name-text := Text {
-                                        width: parent.width;
-                                        height: parent.height;
-                                        text: c.name;
-                                        font-size: Theme.fs-md;
-                                        color: Theme.text-primary;
-                                        vertical-alignment: center;
-                                        overflow: elide;
-                                    }
-                                }
-
-                                Text {
-                                    text: c.project != "" ? @tr("project") + ": " + c.project : c.image;
-                                    font-size: Theme.fs-xs;
-                                    color: Theme.text-muted;
-                                    vertical-alignment: center;
-                                    overflow: elide;
-                                    horizontal-stretch: 1;
-                                }
-
-                                Rectangle {
-                                    width: 6px * Theme.ui-zoom;
-                                    height: 6px * Theme.ui-zoom;
-                                    border-radius: 3px * Theme.ui-zoom;
-                                    background: root.state-color(c.state);
-                                }
-                                Text {
-                                    text: root.state-label(c.state);
-                                    font-size: Theme.fs-xs;
-                                    color: root.state-color(c.state);
-                                    vertical-alignment: center;
-                                }
-                            }
-
-                            HorizontalLayout {
-                                spacing: Theme.sp-12;
-
-                                // 短 ID：双击复制完整 12 位（同上，TouchArea 包住 Text）。
-                                id-ta := TouchArea {
-                                    width: id-text.preferred-width;
-                                    mouse-cursor: pointer;
-                                    double-clicked => { root.copy-id(c.id); }
-
-                                    id-text := Text {
-                                        width: parent.width;
-                                        height: parent.height;
-                                        text: c.id;
-                                        font-size: Theme.fs-xs;
-                                        color: id-ta.has-hover ? Theme.accent : Theme.text-muted;
-                                        vertical-alignment: center;
-                                    }
-                                }
-
-                                if c.metrics-known : Text {
-                                    text: @tr("Mem") + " " + c.mem;
-                                    font-size: Theme.fs-xs;
-                                    color: Theme.text-muted;
-                                    vertical-alignment: center;
-                                }
-                                if c.metrics-known : Text {
-                                    text: "CPU " + c.cpu;
-                                    font-size: Theme.fs-xs;
-                                    color: Theme.text-muted;
-                                    vertical-alignment: center;
-                                }
-                                if c.metrics-known : Text {
-                                    text: "↓ " + c.net-down;
-                                    font-size: Theme.fs-xs;
-                                    color: Theme.text-muted;
-                                    vertical-alignment: center;
-                                }
-                                if c.metrics-known : Text {
-                                    text: "↑ " + c.net-up;
-                                    font-size: Theme.fs-xs;
-                                    color: Theme.text-muted;
-                                    vertical-alignment: center;
-                                }
-                                if !c.metrics-known : Text {
-                                    text: c.status;
-                                    font-size: Theme.fs-xs;
-                                    color: Theme.text-muted;
-                                    vertical-alignment: center;
-                                    overflow: elide;
-                                    horizontal-stretch: 1;
-                                }
-                                Rectangle { horizontal-stretch: 1; }
+                        row-ta := TouchArea {
+                            x: 0px;
+                            y: 0px;
+                            width: parent.width;
+                            height: parent.height;
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.selected-id = c.id;
+                                root.blur-search();
                             }
                         }
 
                         HorizontalLayout {
-                            height: 28px * Theme.ui-zoom;
-                            spacing: Theme.sp-4;
+                            x: 0px;
+                            y: 0px;
+                            width: parent.width;
+                            height: parent.height;
+                            padding-left: Theme.sp-16;
+                            padding-right: Theme.sp-12;
+                            spacing: Theme.sp-12;
                             cross-axis-alignment: center;
 
-                            // 端口胶囊：点击打开端口映射窗口。只显示第一条映射。
-                            if c.ports != "" : Rectangle {
-                                height: 22px * Theme.ui-zoom;
-                                width: port-text.preferred-width + 16px * Theme.ui-zoom;
-                                border-radius: 11px * Theme.ui-zoom;
-                                border-width: 1px;
-                                border-color: port-ta.has-hover ? Theme.accent : Theme.border-subtle;
-                                background: port-ta.has-hover ? Theme.state-hover : transparent;
+                            DockerIconTile {
+                                box: 44px * Theme.ui-zoom;
+                                glyph-size: 22px * Theme.ui-zoom;
+                                glyph: "\u{E30C}";
+                                show-badge: true;
+                                badge: root.state-color(c.state);
+                                badge-ring: Theme.bg-panel-alt;
+                            }
 
-                                port-text := Text {
-                                    text: c.port-label;
-                                    font-size: Theme.fs-xs;
-                                    color: port-ta.has-hover ? Theme.text-primary : Theme.text-muted;
-                                    horizontal-alignment: center;
-                                    vertical-alignment: center;
-                                    overflow: elide;
+                            // 两行：名称 + 项目/镜像/状态；ID + 资源指标。
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 5px * Theme.ui-zoom;
+                                alignment: center;
+
+                                HorizontalLayout {
+                                    spacing: Theme.sp-8;
+                                    cross-axis-alignment: center;
+
+                                    // 名称：双击复制名称。TouchArea 必须**包住** Text ——
+                                    // 并列写会让布局占两份宽度，名称后面多出一段空白。
+                                    name-ta := TouchArea {
+                                        width: name-text.preferred-width;
+                                        mouse-cursor: pointer;
+                                        double-clicked => { root.copy-name(c.name); }
+
+                                        name-text := Text {
+                                            width: parent.width;
+                                            height: parent.height;
+                                            text: c.name;
+                                            font-size: Theme.fs-md;
+                                            font-weight: 600;
+                                            color: Theme.text-primary;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
+                                    }
+
+                                    // 运行状态只通过图标角标表达；这里保留状态原文的
+                                    // 悬浮提示语义，但不再在右侧堆一枚文字胶囊。
+                                    Rectangle { horizontal-stretch: 1; }
                                 }
-                                port-ta := TouchArea {
-                                    mouse-cursor: pointer;
+
+                                HorizontalLayout {
+                                    spacing: 14px * Theme.ui-scale;
+                                    cross-axis-alignment: center;
+
+                                    Text {
+                                        text: c.project != "" ? @tr("project") + ": " + c.project : c.image;
+                                        font-size: Theme.fs-xs;
+                                        color: Theme.text-muted;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                        horizontal-stretch: 1;
+                                    }
+
+                                    if c.metrics-known : Text {
+                                        text: @tr("Mem") + ": " + c.mem;
+                                        font-size: Theme.fs-xs;
+                                        color: Theme.text-muted;
+                                        vertical-alignment: center;
+                                    }
+                                    if c.metrics-known : Text {
+                                        text: "CPU: " + c.cpu;
+                                        font-size: Theme.fs-xs;
+                                        color: Theme.text-muted;
+                                        vertical-alignment: center;
+                                    }
+                                    if c.metrics-known : Text {
+                                        text: "↑ " + c.net-up;
+                                        font-size: Theme.fs-xs;
+                                        color: Theme.accent;
+                                        vertical-alignment: center;
+                                    }
+                                    if c.metrics-known : Text {
+                                        text: "↓ " + c.net-down;
+                                        font-size: Theme.fs-xs;
+                                        color: Theme.success;
+                                        vertical-alignment: center;
+                                    }
+                                    if !c.metrics-known : Text {
+                                        text: c.status;
+                                        font-size: Theme.fs-xs;
+                                        color: Theme.text-muted;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                        max-width: 200px * Theme.ui-zoom;
+                                    }
+
+                                    // 短 ID：双击复制完整 12 位；视觉上弱化为辅助信息。
+                                    id-ta := TouchArea {
+                                        width: id-text.preferred-width;
+                                        mouse-cursor: pointer;
+                                        double-clicked => { root.copy-id(c.id); }
+
+                                        id-text := Text {
+                                            width: parent.width;
+                                            height: parent.height;
+                                            text: c.id;
+                                            font-size: 10px * Theme.ui-scale;
+                                            font-family: Theme.term-font-family;
+                                            color: id-ta.has-hover ? Theme.accent : Theme.text-muted;
+                                            opacity: id-ta.has-hover ? 1 : 0.72;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 右侧动作区：端口映射链接 / 电源 / 更多。
+                            HorizontalLayout {
+                                height: 28px * Theme.ui-zoom;
+                                spacing: 6px * Theme.ui-scale;
+                                cross-axis-alignment: center;
+
+                                if c.ports != "" : ActionIcon {
+                                    width: 28px * Theme.ui-zoom;
+                                    height: 28px * Theme.ui-zoom;
+                                    glyph-size: 17px * Theme.ui-zoom;
+                                    glyph: "\u{E157}";
+                                    tip: c.port-label;
                                     clicked => { root.open-ports(c.id); }
                                 }
-                            }
 
-                            // 电源：运行中可停止，已停止 / 已创建可启动，其余不显示。
-                            if c.state == "running" || c.state == "restarting" : ActionIcon {
-                                width: 28px * Theme.ui-zoom; height: 28px * Theme.ui-zoom;
-                                glyph-size: 16px * Theme.ui-zoom;
-                                glyph: "\u{E047}"; tip: @tr("Stop container");
-                                enabled: root.pending-id != c.id;
-                                clicked => { root.blur-search(); root.action(c.id, 1); }
-                            }
-                            if c.state == "exited" || c.state == "created" || c.state == "dead" : ActionIcon {
-                                width: 28px * Theme.ui-zoom; height: 28px * Theme.ui-zoom;
-                                glyph-size: 16px * Theme.ui-zoom;
-                                glyph: "\u{E037}"; tip: @tr("Start container");
-                                enabled: root.pending-id != c.id;
-                                clicked => { root.blur-search(); root.action(c.id, 0); }
-                            }
-
-                            // 更多：重启 / 运行日志 / 终端 / 删除。
-                            more := Rectangle {
-                                width: 28px * Theme.ui-zoom;
-                                height: 28px * Theme.ui-zoom;
-                                border-radius: Theme.radius-sm;
-                                background: more-ta.has-hover ? Theme.state-hover : transparent;
-                                animate background {
-                                    duration: more-ta.has-hover ? AnimationSettings.enter-state() : AnimationSettings.exit-state();
-                                    easing: more-ta.has-hover ? AnimationSettings.e-enter() : AnimationSettings.e-exit();
-                                    enabled: AnimationSettings.enabled;
-                                }
-                                IconText {
-                                    text: "\u{E5D4}";
-                                    font-size: 16px * Theme.ui-zoom;
-                                    color: Theme.text-secondary;
-                                    centered: true;
-                                }
-                                more-ta := TouchArea {
-                                    mouse-cursor: pointer;
+                                // 电源：运行中可停止，已停止 / 已创建可启动。
+                                if c.state == "running" || c.state == "restarting" : ActionIcon {
+                                    width: 28px * Theme.ui-zoom; height: 28px * Theme.ui-zoom;
+                                    glyph-size: 18px * Theme.ui-zoom;
+                                    glyph: "\u{E8AC}"; tip: @tr("Stop container");
                                     enabled: root.pending-id != c.id;
-                                    pointer-event(ev) => {
-                                        if (ev.kind == PointerEventKind.down) {
-                                            root.menu-id = c.id;
-                                            root.menu-x = min(
-                                                self.absolute-position.x + self.mouse-x - root.absolute-position.x,
-                                                max(0px, root.width - root.menu-w - Theme.sp-8),
-                                            );
-                                            root.menu-y = min(
-                                                self.absolute-position.y + self.mouse-y - root.absolute-position.y,
-                                                max(0px, root.height - (4 * 26px * Theme.ui-scale + 11px * Theme.ui-scale)),
-                                            );
-                                            row-menu.show();
+                                    clicked => { root.blur-search(); root.action(c.id, 1); }
+                                }
+                                if c.state == "exited" || c.state == "created" || c.state == "dead" : ActionIcon {
+                                    width: 28px * Theme.ui-zoom; height: 28px * Theme.ui-zoom;
+                                    glyph-size: 18px * Theme.ui-zoom;
+                                    glyph: "\u{E037}"; tip: @tr("Start container");
+                                    enabled: root.pending-id != c.id;
+                                    clicked => { root.blur-search(); root.action(c.id, 0); }
+                                }
+
+                                // 更多：重启 / 详情 / 运行日志 / 复制 / 导出 / 终端 / 删除。
+                                more := Rectangle {
+                                    width: 28px * Theme.ui-zoom;
+                                    height: 28px * Theme.ui-zoom;
+                                    border-radius: Theme.radius-md;
+                                    background: more-ta.has-hover ? Theme.state-hover : transparent;
+                                    animate background {
+                                        duration: more-ta.has-hover ? AnimationSettings.enter-state() : AnimationSettings.exit-state();
+                                        easing: more-ta.has-hover ? AnimationSettings.e-enter() : AnimationSettings.e-exit();
+                                        enabled: AnimationSettings.enabled;
+                                    }
+                                    IconText {
+                                        text: "\u{E5D4}";
+                                        font-size: 18px * Theme.ui-zoom;
+                                        color: more-ta.has-hover ? Theme.text-primary : Theme.text-secondary;
+                                        centered: true;
+                                    }
+                                    more-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        enabled: root.pending-id != c.id;
+                                        pointer-event(ev) => {
+                                            if (ev.kind == PointerEventKind.down) {
+                                                root.menu-id = c.id;
+                                                root.menu-x = min(
+                                                    self.absolute-position.x + self.mouse-x - root.absolute-position.x,
+                                                    max(0px, root.width - root.menu-w - Theme.sp-8),
+                                                );
+                                                root.menu-y = min(
+                                                    self.absolute-position.y + self.mouse-y - root.absolute-position.y,
+                                                    max(0px, root.height - root.menu-h),
+                                                );
+                                                row-menu.show();
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
                     }
-
-                    Rectangle {
-                        y: parent.height - 1px;
-                        height: 1px;
-                        width: parent.width;
-                        background: Theme.border-subtle;
-                    }
                 }
             }
 
-            // 整页状态：包一层显式尺寸的 Rectangle，避免布局参与卡片首选高度计算。
+            // 整页状态：显式铺满容器，不参与布局首选高度计算。
             if root.containers.length == 0 : Rectangle {
                 width: parent.width;
                 height: parent.height;
@@ -459,8 +468,6 @@ export component DockerContainersPage inherits Rectangle {
             }
         }
 
-        Rectangle { height: 1px; background: Theme.border-subtle; }
-
         // --- 底部统计条（与其余四页同款）--------------------------------
         DockerListFooter {
             label: @tr("Total") + " " + root.containers.length + " " + @tr("containers");
@@ -473,15 +480,15 @@ export component DockerContainersPage inherits Rectangle {
         }
     }
 
-    // 页头「+ 新建容器」下拉：直接创建 / 导入本机 JSON 配置。
+    // 页头「+ 添加容器」下拉：创建容器 / 导入容器配置。
     add-menu := PopupWindow {
-        x: max(0px, root.width - Theme.sp-20 - 176px * Theme.ui-scale);
-        y: Theme.sp-16 + 32px * Theme.ui-zoom + 6px;
-        width: 176px * Theme.ui-scale;
-        height: 2 * 26px * Theme.ui-scale + Theme.sp-8 + 1px;
+        x: max(0px, root.width - Theme.sp-20 - 192px * Theme.ui-scale);
+        y: Theme.sp-16 + 32px * Theme.ui-zoom + 8px;
+        width: 192px * Theme.ui-scale;
+        height: 2 * 32px * Theme.ui-scale + Theme.sp-8 + 2px;
         Rectangle {
             background: Theme.bg-panel-solid;
-            border-radius: Theme.radius-sm;
+            border-radius: Theme.radius-md;
             border-width: 1px;
             border-color: Theme.border-strong;
             drop-shadow-blur: Theme.shadow-popup-blur;
@@ -490,10 +497,12 @@ export component DockerContainersPage inherits Rectangle {
                 padding: Theme.sp-4;
                 spacing: 1px;
                 ContainerMenuItem {
-                    label: @tr("New container");
+                    icon: "\u{E145}";
+                    label: @tr("Create container");
                     clicked => { add-menu.close(); root.add-container(); }
                 }
                 ContainerMenuItem {
+                    icon: "\u{E2C6}";
                     label: @tr("Import container config");
                     clicked => { add-menu.close(); root.import-config(); }
                 }
@@ -506,10 +515,10 @@ export component DockerContainersPage inherits Rectangle {
         x: root.menu-x;
         y: root.menu-y;
         width: root.menu-w;
-        height: 7 * 26px * Theme.ui-scale + Theme.sp-8 + 1px;
+        height: root.menu-h;
         Rectangle {
             background: Theme.bg-panel-solid;
-            border-radius: Theme.radius-sm;
+            border-radius: Theme.radius-md;
             border-width: 1px;
             border-color: Theme.border-strong;
             drop-shadow-blur: Theme.shadow-popup-blur;
@@ -518,30 +527,38 @@ export component DockerContainersPage inherits Rectangle {
                 padding: Theme.sp-4;
                 spacing: 1px;
                 ContainerMenuItem {
-                    label: @tr("Details");
-                    clicked => { row-menu.close(); root.open-detail(root.menu-id); }
-                }
-                ContainerMenuItem {
-                    label: @tr("Duplicate container");
-                    clicked => { row-menu.close(); root.clone-container(root.menu-id); }
-                }
-                ContainerMenuItem {
-                    label: @tr("Export container");
-                    clicked => { row-menu.close(); root.export-container(root.menu-id); }
-                }
-                ContainerMenuItem {
+                    icon: "\u{E5D5}";
                     label: @tr("Restart");
                     clicked => { row-menu.close(); root.action(root.menu-id, 2); }
                 }
                 ContainerMenuItem {
-                    label: @tr("Logs");
+                    icon: "\u{E88E}";
+                    label: @tr("Details");
+                    clicked => { row-menu.close(); root.open-detail(root.menu-id); }
+                }
+                ContainerMenuItem {
+                    icon: "\u{E873}";
+                    label: @tr("View logs");
                     clicked => { row-menu.close(); root.open-logs(root.menu-id); }
                 }
                 ContainerMenuItem {
+                    icon: "\u{E14D}";
+                    label: @tr("Duplicate container");
+                    clicked => { row-menu.close(); root.clone-container(root.menu-id); }
+                }
+                ContainerMenuItem {
+                    icon: "\u{E2C4}";
+                    label: @tr("Export container");
+                    clicked => { row-menu.close(); root.export-container(root.menu-id); }
+                }
+                ContainerMenuItem {
+                    icon: "\u{E30A}";
                     label: @tr("Terminal");
                     clicked => { row-menu.close(); root.open-terminal(root.menu-id); }
                 }
+                Rectangle { height: 8px * Theme.ui-scale; background: transparent; Rectangle { y: 4px * Theme.ui-scale; width: parent.width; height: 1px; background: Theme.border-subtle; } }
                 ContainerMenuItem {
+                    icon: "\u{E872}";
                     label: @tr("Remove container");
                     danger: true;
                     clicked => { row-menu.close(); root.request-remove(root.menu-id); }
@@ -555,13 +572,17 @@ export component DockerContainersPage inherits Rectangle {
         x: max(Theme.sp-8, min(
             DockerTip.x - root.absolute-position.x - self.width / 2,
             root.width - self.width - Theme.sp-8));
-        y: max(Theme.sp-8, DockerTip.y - root.absolute-position.y - self.height - 8px * Theme.ui-scale);
-        width: tip-label.preferred-width + 16px * Theme.ui-scale;
-        height: 22px * Theme.ui-scale;
+        y: max(Theme.sp-8, min(
+            DockerTip.y - root.absolute-position.y - self.height - 8px * Theme.ui-scale,
+            root.height - self.height - Theme.sp-8));
+        width: tip-label.preferred-width + 20px * Theme.ui-scale;
+        height: 26px * Theme.ui-scale;
         background: Theme.bg-elevated;
-        border-radius: Theme.radius-sm;
+        border-radius: Theme.radius-md;
         border-width: 1px;
         border-color: Theme.border-strong;
+        drop-shadow-blur: Theme.shadow-popup-blur;
+        drop-shadow-color: Theme.shadow-popup-color;
         tip-label := Text {
             text: DockerTip.text;
             font-size: Theme.fs-xs;

@@ -23,16 +23,49 @@ use crate::ui::{
 use crate::docker::ContainerConfig;
 use super::{elevation_and_password, error_brief, show_action, HUB};
 
-/// 常用 capability：只列最常改的几个，其余走「自定义」时手动加不了（后续可扩）。
-const COMMON_CAPS: [&str; 8] = [
-    "NET_ADMIN",
-    "SYS_ADMIN",
-    "SYS_TIME",
-    "SYS_PTRACE",
-    "NET_RAW",
+/// 创建向导「功能」页展示的 Docker 标准 capability 列表（字母序，与参考设计一致）。
+const COMMON_CAPS: [&str; 41] = [
+    "AUDIT_CONTROL",
+    "AUDIT_READ",
+    "AUDIT_WRITE",
+    "BLOCK_SUSPEND",
+    "BPF",
+    "CHECKPOINT_RESTORE",
     "CHOWN",
     "DAC_OVERRIDE",
+    "DAC_READ_SEARCH",
+    "FOWNER",
+    "FSETID",
+    "IPC_LOCK",
+    "IPC_OWNER",
+    "KILL",
+    "LEASE",
+    "LINUX_IMMUTABLE",
+    "MAC_ADMIN",
+    "MAC_OVERRIDE",
+    "MKNOD",
+    "NET_ADMIN",
+    "NET_BIND_SERVICE",
+    "NET_BROADCAST",
+    "NET_RAW",
+    "PERFMON",
+    "SETFCAP",
+    "SETGID",
+    "SETPCAP",
     "SETUID",
+    "SYS_ADMIN",
+    "SYS_BOOT",
+    "SYS_CHROOT",
+    "SYS_MODULE",
+    "SYS_NICE",
+    "SYS_PACCT",
+    "SYS_PTRACE",
+    "SYS_RAWIO",
+    "SYS_RESOURCE",
+    "SYS_TIME",
+    "SYS_TTY_CONFIG",
+    "SYSLOG",
+    "WAKE_ALARM",
 ];
 
 const CREATE_TIMEOUT: Duration = Duration::from_secs(120);
@@ -156,8 +189,41 @@ fn apply(window: &AppWindow) {
                     .filter(|image| !image.dangling)
                     .map(|image| image.display_name.clone())
                     .collect();
-                let networks: Vec<String> =
-                    rt.networks.iter().map(|network| network.name.clone()).collect();
+                let networks: Vec<(String, String, String, String, String, String)> = rt
+                    .networks
+                    .iter()
+                    .map(|network| {
+                        let ipam = rt
+                            .network_details
+                            .as_ref()
+                            .and_then(|map| map.get(&network.name));
+                        let ipv6 = ipam
+                            .and_then(|ipam| ipam.ipv6)
+                            .or(network.ipv6)
+                            .map_or_else(
+                                || t("未知", "Unknown").to_string(),
+                                |on| {
+                                    if on {
+                                        t("已启用", "Enabled").to_string()
+                                    } else {
+                                        t("未启用", "Disabled").to_string()
+                                    }
+                                },
+                            );
+                        (
+                            network.name.clone(),
+                            if network.driver == "null" {
+                                "--".to_string()
+                            } else {
+                                network.driver.clone()
+                            },
+                            ipam.map(|ipam| ipam.subnet.clone()).unwrap_or_default(),
+                            ipam.map(|ipam| ipam.gateway.clone()).unwrap_or_default(),
+                            t("自动", "Auto").to_string(),
+                            ipv6,
+                        )
+                    })
+                    .collect();
                 (images, networks)
             })
             .unwrap_or_default();
@@ -193,9 +259,14 @@ fn apply(window: &AppWindow) {
 
     let choices: Vec<NetworkChoice> = networks
         .into_iter()
-        .map(|name| NetworkChoice {
+        .map(|(name, driver, subnet, gateway, ipv4, ipv6)| NetworkChoice {
             selected: draft.networks.iter().any(|n| n == &name),
             name: name.into(),
+            driver: driver.into(),
+            subnet: subnet.into(),
+            gateway: gateway.into(),
+            ipv4: ipv4.into(),
+            ipv6: ipv6.into(),
         })
         .collect();
     let caps: Vec<CapChoice> = COMMON_CAPS
@@ -211,14 +282,15 @@ fn apply(window: &AppWindow) {
         sync_rows(&models.ports, ports);
         sync_rows(&models.volumes, volumes);
         sync_rows(&models.env, env);
-        models.images.set_vec(
+        sync_rows(
+            &models.images,
             images
                 .into_iter()
                 .map(Into::into)
                 .collect::<Vec<slint::SharedString>>(),
         );
-        models.networks.set_vec(choices);
-        models.caps.set_vec(caps);
+        sync_rows(&models.networks, choices);
+        sync_rows(&models.caps, caps);
 
         window.set_docker_container_draft(ContainerDraft {
             image: draft.image.as_str().into(),
@@ -241,6 +313,13 @@ fn apply(window: &AppWindow) {
         window.set_docker_container_networks(ModelRc::from(models.networks.clone()));
         window.set_docker_container_caps(ModelRc::from(models.caps.clone()));
     });
+}
+
+/// 草稿有改动时清掉上一次创建失败留下的错误提示。
+fn clear_error(window: &AppWindow) {
+    if !window.get_docker_container_create_error().is_empty() {
+        window.set_docker_container_create_error("".into());
+    }
 }
 
 /// 打开向导：重置草稿，刷新可选项。
@@ -356,6 +435,7 @@ pub(crate) fn dismiss(window: &AppWindow) {
 
 /// 标量字段：image / name / memory / ipv4 / entrypoint / command / cpu-shares。
 pub(crate) fn set_field(window: &AppWindow, field: &str, value: &str) {
+    clear_error(window);
     DRAFT.with(|draft| {
         let mut draft = draft.borrow_mut();
         match field {
@@ -390,6 +470,7 @@ pub(crate) fn set_field(window: &AppWindow, field: &str, value: &str) {
 
 /// 布尔开关：restart / limit-resources / start-after。
 pub(crate) fn set_flag(window: &AppWindow, field: &str, value: bool) {
+    clear_error(window);
     DRAFT.with(|draft| {
         let mut draft = draft.borrow_mut();
         match field {
@@ -410,6 +491,7 @@ pub(crate) fn set_flag(window: &AppWindow, field: &str, value: bool) {
 
 /// 追加一行：ports / volumes / env。
 pub(crate) fn list_add(window: &AppWindow, list: &str) {
+    clear_error(window);
     DRAFT.with(|draft| {
         let mut draft = draft.borrow_mut();
         match list {
@@ -434,6 +516,7 @@ pub(crate) fn list_add(window: &AppWindow, list: &str) {
 }
 
 pub(crate) fn list_remove(window: &AppWindow, list: &str, index: i32) {
+    clear_error(window);
     let index = index.max(0) as usize;
     DRAFT.with(|draft| {
         let mut draft = draft.borrow_mut();
@@ -455,6 +538,7 @@ pub(crate) fn list_remove(window: &AppWindow, list: &str, index: i32) {
 
 /// 单元格编辑：`list` 决定行类型，`field` 决定列。
 pub(crate) fn cell_edit(window: &AppWindow, list: &str, index: i32, field: &str, value: &str) {
+    clear_error(window);
     let index = index.max(0) as usize;
     DRAFT.with(|draft| {
         let mut draft = draft.borrow_mut();
@@ -492,6 +576,7 @@ pub(crate) fn cell_edit(window: &AppWindow, list: &str, index: i32, field: &str,
 
 /// 勾选网络 / capability。
 pub(crate) fn toggle_item(window: &AppWindow, kind: &str, name: &str, on: bool) {
+    clear_error(window);
     DRAFT.with(|draft| {
         let mut draft = draft.borrow_mut();
         let list = match kind {

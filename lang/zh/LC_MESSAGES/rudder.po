@@ -1447,7 +1447,7 @@ msgid "Limit resources"
 msgstr "资源限制"
 
 msgid "CPU shares"
-msgstr "CPU 权重"
+msgstr "CPU权重"
 
 msgid "auto"
 msgstr "自动"
@@ -1624,7 +1624,7 @@ msgid "Automatic (unlimited)"
 msgstr "自动（未限制）"
 
 msgid "Memory limit"
-msgstr "内存上限"
+msgstr "内存限制"
 
 msgid "No auto restart"
 msgstr "不自动重启"
@@ -1727,3 +1727,102 @@ msgstr "按此配置创建新容器"
 
 msgid "Add container"
 msgstr "添加容器"
+
+msgid "Add environment variables applied to the container."
+msgstr "添加要应用到容器的环境变量。"
+
+msgid "Added capabilities"
+msgstr "增加功能"
+
+msgid "All"
+msgstr "全部"
+
+msgid "CPU usage (%)"
+msgstr "CPU使用率(%)"
+
+msgid "Capabilities configure the privileges available to the container."
+msgstr "功能配置容器的功能，决定容器可用的特权。"
+
+msgid "Container path"
+msgstr "装载路径"
+
+msgid "Container port"
+msgstr "容器端口"
+
+msgid "Host path or volume"
+msgstr "本地路径或卷名"
+
+msgid "Host port"
+msgstr "本地端口"
+
+msgid "Image name"
+msgstr "镜像名称"
+
+msgid "Map a host port to a container port. Leave the host port empty to assign one automatically."
+msgstr "请将本地端口映射到容器端口。本地端口留空将由 Docker 自动分配。"
+
+msgid "Map container storage to a host path or volume."
+msgstr "将容器的存储空间映射到主机路径或数据卷。"
+
+msgid "Memory usage (%)"
+msgstr "内存使用率(%)"
+
+msgid "Network realtime"
+msgstr "网络实时状态"
+
+msgid "No"
+msgstr "否"
+
+msgid "Optional static IPv4"
+msgstr "可选静态 IPv4"
+
+msgid "Permission"
+msgstr "权限"
+
+msgid "Please enter container name"
+msgstr "请输入容器名称"
+
+msgid "Please enter image name"
+msgstr "请输入镜像名称"
+
+msgid "Port settings"
+msgstr "端口设置"
+
+msgid "Protocol"
+msgstr "协议"
+
+msgid "Read only"
+msgstr "只读"
+
+msgid "Read-write"
+msgstr "读写"
+
+msgid "Select networks to attach"
+msgstr "请选择关联网络"
+
+msgid "Select run mode"
+msgstr "请选择运行模式"
+
+msgid "Type"
+msgstr "类型"
+
+msgid "Type an image name to browse public repositories"
+msgstr "输入镜像名称以浏览公共仓库"
+
+msgid "Value"
+msgstr "值"
+
+msgid "Variable name"
+msgstr "变量名"
+
+msgid "Yes"
+msgstr "是"
+
+msgid "You will choose the save location and file name on the next step."
+msgstr "下一步将选择保存位置和文件名。"
+
+msgid "A gateway requires a subnet"
+msgstr "填写网关前需要先填写子网"
+
+msgid "Run as privileged container"
+msgstr "使用高权限执行容器"
